@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+requests
+python-dotenv
+python-multipart
+tzdata
+pytest
+httpx

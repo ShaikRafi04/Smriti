@@ -1,0 +1,29 @@
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  margin: 0;
+  padding: 2rem 1rem;
+  line-height: 1.5;
+  background: #fafafa;
+  color: #1a1a1a;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  box-sizing: border-box;
+}
+
+.container {
+  max-width: 40rem;
+  width: 100%;
+  margin: 0 auto;
+  flex: 1;
+}
+
+footer {
+  max-width: 40rem;
+  width: 100%;
+  margin: 2rem auto 0;
+  padding-top: 1rem;
+  border-top: 1px solid #ddd;
+  font-size: 0.9rem;
+  color: #555;
+}
