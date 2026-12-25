@@ -18,3 +18,16 @@
 | Kannada (kn-IN) | Have you taken the medicine? (question) | (matched spoken phrase) | unclear | Yes |
 | Kannada (kn-IN) | Yes, I have taken it | (matched spoken phrase) | taken | Yes |
 | Kannada (kn-IN) | I haven't taken it | (matched spoken phrase) | not_taken | Yes |
+| Hindi (hi-IN) | I'll take it later | Heard correctly | later | Yes |
+| Telugu (te-IN) | I'll take it later | Heard correctly | later | Yes |
+| Kannada (kn-IN) | I'll take it later | Heard correctly | later | Yes |
+| Hindi (hi-IN) | Remind me after food | Heard correctly | later | Yes |
+| Telugu (te-IN) | Remind me after food | Heard correctly | later | Yes |
+| Kannada (kn-IN) | Remind me after food | Heard correctly | later | Yes |
+| Hindi (hi-IN) | I don't remember | Heard correctly | unclear | Yes |
+| Telugu (te-IN) | I don't remember | Heard correctly | unclear | Yes |
+| Kannada (kn-IN) | I don't remember | Heard correctly | unclear | Yes |
+| Hindi (hi-IN) | I took yesterday's, not today's | Heard correctly | not_taken | Yes |
+| Telugu (te-IN) | I took yesterday's, not today's | Heard correctly | not_taken | Yes |
+| Kannada (kn-IN) | I took yesterday's, not today's | Heard correctly | not_taken | Yes |
+| All Three | (stayed silent) | Silence | unclear | Yes |
