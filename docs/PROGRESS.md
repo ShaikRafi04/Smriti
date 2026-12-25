@@ -9,12 +9,12 @@
 ## Voice test results (PRD 10)
 | Language | What was said | Heard as | Label | Correct? |
 |---|---|---|---|---|
+| Hindi (hi-IN) | Have you taken the medicine? (question) | (matched spoken phrase) | unclear | Yes |
 | Hindi (hi-IN) | Yes, I have taken it | (matched spoken phrase) | taken | Yes |
 | Hindi (hi-IN) | I haven't taken it | (matched spoken phrase) | not_taken | Yes |
-| Hindi (hi-IN) | Have you taken the medicine? (question) | (matched spoken phrase) | unclear | Yes |
+| Telugu (te-IN) | Have you taken the medicine? (question) | (matched spoken phrase) | unclear | Yes |
 | Telugu (te-IN) | Yes, I have taken it | (matched spoken phrase) | taken | Yes |
 | Telugu (te-IN) | I haven't taken it | (matched spoken phrase) | not_taken | Yes |
-| Telugu (te-IN) | Have you taken the medicine? (question) | (matched spoken phrase) | unclear | Yes |
+| Kannada (kn-IN) | Have you taken the medicine? (question) | (matched spoken phrase) | unclear | Yes |
 | Kannada (kn-IN) | Yes, I have taken it | (matched spoken phrase) | taken | Yes |
 | Kannada (kn-IN) | I haven't taken it | (matched spoken phrase) | not_taken | Yes |
-| Kannada (kn-IN) | Have you taken the medicine? (question) | (matched spoken phrase) | unclear | Yes |
