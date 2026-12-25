@@ -64,7 +64,11 @@ HELLO_HTML = """<!doctype html>
 <body>
   <main class="container">
     <h1>Smriti</h1>
-    <p>Hello! Smriti voice medicine reminder skeleton is running.</p>
+    <p>Hello! Smriti voice medicine reminder is running.</p>
+    <nav class="home-links" aria-label="Pages">
+      <a href="/family" class="nav-link">Family Dashboard</a>
+      <a href="/test" class="nav-link nav-link-secondary">Voice Loop Test</a>
+    </nav>
   </main>
   <footer>A reminder aid only. Not medical advice.</footer>
 </body>
@@ -185,6 +189,11 @@ def _serialize_dose(dose: dict[str, Any], medicine: dict[str, Any] | None) -> di
 @app.get("/", response_class=HTMLResponse)
 def hello() -> str:
     return HELLO_HTML
+
+
+@app.get("/family")
+def family_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "family.html", media_type="text/html")
 
 
 @app.get("/test")

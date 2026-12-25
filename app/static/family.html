@@ -7,10 +7,154 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <main class="container">
-    <h1>Smriti — Family</h1>
-    <p>Family dashboard placeholder (built in B6).</p>
+  <main class="container dashboard">
+    <header class="page-header dash-header">
+      <div>
+        <h1>Smriti</h1>
+        <p class="subtitle">Family Dashboard</p>
+      </div>
+      <span id="refresh-indicator" class="refresh-indicator" hidden>
+        Auto-refreshes every 10 s
+      </span>
+    </header>
+
+    <section id="auth-loading" class="card state-box" role="status" aria-live="polite">
+      Checking your session…
+    </section>
+
+    <section id="login-view" class="card login-card" hidden>
+      <h2>Enter Family PIN</h2>
+      <p class="helper-text">Sign in to manage medicines and check today's doses.</p>
+      <form id="login-form" class="stack-form">
+        <div class="field-group">
+          <label for="pin-input" class="field-label">PIN</label>
+          <input
+            id="pin-input"
+            name="pin"
+            type="password"
+            inputmode="numeric"
+            autocomplete="current-password"
+            class="text-input"
+            placeholder="Enter PIN"
+            required
+          >
+        </div>
+        <div id="login-error" class="inline-feedback is-error" role="alert" hidden></div>
+        <button id="login-btn" type="submit" class="btn btn-primary">Sign in</button>
+      </form>
+    </section>
+
+    <div id="dashboard-view" class="dashboard-grid" hidden>
+      <!-- Today's Doses -->
+      <section class="card" aria-labelledby="today-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="today-heading">Today's Doses</h2>
+            <p id="today-updated" class="helper-text" aria-live="polite">Loading…</p>
+          </div>
+          <button id="refresh-btn" type="button" class="btn btn-secondary btn-sm">
+            Refresh
+          </button>
+        </div>
+
+        <div id="today-error" class="inline-feedback is-error" role="alert" hidden></div>
+        <div id="today-loading" class="state-box" role="status">Loading today's doses…</div>
+        <div id="today-empty" class="state-box" hidden>
+          No doses scheduled for today yet. Add a medicine below to get started.
+        </div>
+        <ul id="today-list" class="item-list" hidden></ul>
+      </section>
+
+      <!-- Medicines -->
+      <section class="card" aria-labelledby="medicines-heading">
+        <h2 id="medicines-heading">Medicines</h2>
+        <p class="helper-text">
+          Enter the medicine name and optional note in the elder's chosen language so reminders sound natural.
+        </p>
+
+        <form id="medicine-form" class="med-form">
+          <div class="field-group">
+            <label for="med-name" class="field-label">Medicine name</label>
+            <input
+              id="med-name"
+              name="name"
+              type="text"
+              class="text-input"
+              placeholder="e.g. BP tablet"
+              required
+            >
+          </div>
+          <div class="med-form-row">
+            <div class="field-group">
+              <label for="med-time" class="field-label">Time</label>
+              <input
+                id="med-time"
+                name="time_hhmm"
+                type="time"
+                class="text-input"
+                required
+              >
+            </div>
+            <div class="field-group">
+              <label for="med-note" class="field-label">Note (optional)</label>
+              <input
+                id="med-note"
+                name="note"
+                type="text"
+                class="text-input"
+                placeholder="e.g. after food"
+              >
+            </div>
+          </div>
+          <div id="med-feedback" class="inline-feedback" role="status" aria-live="polite" hidden></div>
+          <button id="med-add-btn" type="submit" class="btn btn-primary">Add medicine</button>
+        </form>
+
+        <div class="divider"></div>
+
+        <h3 class="sub-heading">Active medicines</h3>
+        <div id="meds-error" class="inline-feedback is-error" role="alert" hidden></div>
+        <div id="meds-loading" class="state-box" role="status">Loading medicines…</div>
+        <div id="meds-empty" class="state-box" hidden>
+          No active medicines yet. Use the form above to add one.
+        </div>
+        <ul id="meds-list" class="item-list" hidden></ul>
+      </section>
+
+      <!-- Settings -->
+      <section class="card" aria-labelledby="settings-heading">
+        <h2 id="settings-heading">Settings</h2>
+        <form id="settings-form" class="stack-form">
+          <div class="field-group">
+            <label for="settings-language" class="field-label">Elder's language</label>
+            <select id="settings-language" name="language" class="text-input">
+              <option value="kn-IN">Kannada (kn-IN)</option>
+              <option value="hi-IN">Hindi (hi-IN)</option>
+              <option value="te-IN">Telugu (te-IN)</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="settings-phone" class="field-label">Elder phone (optional)</label>
+            <input
+              id="settings-phone"
+              name="elder_phone"
+              type="tel"
+              class="text-input"
+              placeholder="e.g. +91 98765 43210"
+              autocomplete="tel"
+            >
+            <span class="helper-text">
+              Shows a "Call now" button on not_taken, missed, or unclear doses. Leave empty to hide it.
+            </span>
+          </div>
+          <div id="settings-feedback" class="inline-feedback" role="status" aria-live="polite" hidden></div>
+          <button id="settings-save-btn" type="submit" class="btn btn-primary">Save settings</button>
+        </form>
+      </section>
+    </div>
   </main>
+
   <footer>A reminder aid only. Not medical advice.</footer>
+  <script src="/static/family.js"></script>
 </body>
 </html>

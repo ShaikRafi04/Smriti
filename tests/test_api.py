@@ -23,6 +23,15 @@ def test_hello_page_loads():
     assert "Not medical advice" in response.text
 
 
+def test_family_page_serves_family_html():
+    client = TestClient(app)
+    response = client.get("/family")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "Smriti" in response.text
+    assert "Not medical advice" in response.text
+
+
 def test_test_page_serves_elder_html():
     client = TestClient(app)
     response = client.get("/test")
