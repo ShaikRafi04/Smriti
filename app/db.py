@@ -1,1 +1,436 @@
-"""SQLite database helpers. Implemented in B4."""
+"""SQLite storage helpers for Smriti (PRD 7).
+
+The database path defaults to ``smriti.db`` in the project root and every
+public helper accepts ``db_path`` so tests can use ``tmp_path``.
+"""
+
+import sqlite3
+from collections.abc import Mapping
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from app.doses import (
+    DEFAULT_TIMINGS,
+    KOLKATA_TZ,
+    PENDING,
+    STATES,
+    DoseTimings,
+    advance_dose,
+    is_ready_to_prompt,
+)
+from app.languages import DEFAULT_LANGUAGE, validate_language
+
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "smriti.db"
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS medicines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    time_hhmm TEXT NOT NULL,
+    note TEXT DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS doses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    medicine_id INTEGER NOT NULL REFERENCES medicines(id),
+    due_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_prompt_at TEXT,
+    heard_text TEXT,
+    english_text TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(medicine_id, due_at)
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def _resolve_db_path(db_path: str | Path | None) -> Path:
+    return Path(db_path) if db_path is not None else DEFAULT_DB_PATH
+
+
+@contextmanager
+def _connect(db_path: str | Path | None = None):
+    path = _resolve_db_path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _as_ist(value: Any, name: str = "datetime") -> datetime:
+    if not isinstance(value, datetime):
+        raise ValueError(f"{name} must be a timezone-aware datetime, got {value!r}")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware (use ZoneInfo('Asia/Kolkata'))")
+    return value.astimezone(KOLKATA_TZ)
+
+
+def _resolve_now(now: datetime | None) -> datetime:
+    if now is None:
+        return datetime.now(KOLKATA_TZ)
+    return _as_ist(now, "now")
+
+
+def _to_db_time(value: datetime) -> str:
+    return _as_ist(value).isoformat()
+
+
+def _from_db_time(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        parsed = parsed.replace(tzinfo=KOLKATA_TZ)
+    return parsed.astimezone(KOLKATA_TZ)
+
+
+def _seed_settings(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+        ("language", DEFAULT_LANGUAGE),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+        ("elder_phone", ""),
+    )
+
+
+def init_db(db_path: str | Path | None = None) -> Path:
+    """Create tables and default settings if missing. Safe to call repeatedly."""
+    path = _resolve_db_path(db_path)
+    with _connect(path) as conn:
+        conn.executescript(SCHEMA_SQL)
+        _seed_settings(conn)
+    return path
+
+
+def get_settings(db_path: str | Path | None = None) -> dict[str, str]:
+    """Return language and elder_phone, seeding defaults if missing."""
+    with _connect(db_path) as conn:
+        _seed_settings(conn)
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    data = {row["key"]: row["value"] for row in rows}
+    return {
+        "language": data.get("language", DEFAULT_LANGUAGE),
+        "elder_phone": data.get("elder_phone", ""),
+    }
+
+
+def update_settings(
+    language: str | None = None,
+    elder_phone: str | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, str]:
+    """Update language and/or elder_phone; validate language using languages.py."""
+    if language is not None:
+        validate_language(language)
+    if elder_phone is not None:
+        if not isinstance(elder_phone, str):
+            raise ValueError("elder_phone must be a string")
+        elder_phone = elder_phone.strip()
+
+    with _connect(db_path) as conn:
+        _seed_settings(conn)
+        if language is not None:
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = ?", (language, "language")
+            )
+        if elder_phone is not None:
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = ?", (elder_phone, "elder_phone")
+            )
+    return get_settings(db_path)
+
+
+def _medicine_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "time_hhmm": row["time_hhmm"],
+        "note": row["note"] or "",
+        "active": bool(row["active"]),
+    }
+
+
+def _parse_time_hhmm(time_hhmm: Any) -> tuple[int, int]:
+    if (
+        not isinstance(time_hhmm, str)
+        or len(time_hhmm) != 5
+        or time_hhmm[2] != ":"
+    ):
+        raise ValueError(f"time_hhmm must be HH:MM (24-hour), got {time_hhmm!r}")
+    try:
+        parsed = datetime.strptime(time_hhmm, "%H:%M")
+    except ValueError:
+        raise ValueError(f"time_hhmm must be HH:MM (24-hour), got {time_hhmm!r}") from None
+    if parsed.strftime("%H:%M") != time_hhmm:
+        raise ValueError(f"time_hhmm must be HH:MM (24-hour), got {time_hhmm!r}")
+    return parsed.hour, parsed.minute
+
+
+def add_medicine(
+    name: str,
+    time_hhmm: str,
+    note: str = "",
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Add an active medicine and return it."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Medicine name cannot be empty.")
+    clean_name = name.strip()
+    _, _ = _parse_time_hhmm(time_hhmm)
+    if note is None:
+        note = ""
+    if not isinstance(note, str):
+        raise ValueError("Medicine note must be a string.")
+    clean_note = note.strip()
+
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO medicines (name, time_hhmm, note, active) VALUES (?, ?, ?, 1)",
+            (clean_name, time_hhmm, clean_note),
+        )
+        medicine_id = cur.lastrowid
+    medicine = get_medicine(medicine_id, db_path)
+    assert medicine is not None
+    return medicine
+
+
+def get_medicine(
+    medicine_id: int, db_path: str | Path | None = None
+) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM medicines WHERE id = ?", (medicine_id,)).fetchone()
+    return _medicine_from_row(row) if row is not None else None
+
+
+def list_medicines(
+    active_only: bool = True, db_path: str | Path | None = None
+) -> list[dict[str, Any]]:
+    """List medicines, active ones only by default."""
+    query = "SELECT * FROM medicines"
+    if active_only:
+        query += " WHERE active = 1"
+    query += " ORDER BY time_hhmm, id"
+    with _connect(db_path) as conn:
+        rows = conn.execute(query).fetchall()
+    return [_medicine_from_row(row) for row in rows]
+
+
+def deactivate_medicine(medicine_id: int, db_path: str | Path | None = None) -> bool:
+    """Mark a medicine inactive; return True if it was active before."""
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE medicines SET active = 0 WHERE id = ? AND active = 1",
+            (medicine_id,),
+        )
+        return cur.rowcount > 0
+
+
+def _dose_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "medicine_id": row["medicine_id"],
+        "due_at": _from_db_time(row["due_at"]),
+        "status": row["status"],
+        "attempts": row["attempts"],
+        "next_prompt_at": _from_db_time(row["next_prompt_at"]),
+        "heard_text": row["heard_text"],
+        "english_text": row["english_text"],
+        "updated_at": _from_db_time(row["updated_at"]),
+    }
+
+
+def _field(dose: Any, name: str, default: Any = None) -> Any:
+    if isinstance(dose, Mapping):
+        return dose.get(name, default)
+    return getattr(dose, name, default)
+
+
+def _today_bounds(now_ist: datetime) -> tuple[datetime, datetime]:
+    start = datetime(now_ist.year, now_ist.month, now_ist.day, tzinfo=KOLKATA_TZ)
+    return start, start + timedelta(days=1)
+
+
+def _fetch_today_doses(conn: sqlite3.Connection, now_ist: datetime) -> list[dict[str, Any]]:
+    start, end = _today_bounds(now_ist)
+    rows = conn.execute(
+        "SELECT * FROM doses WHERE due_at >= ? AND due_at < ? ORDER BY due_at, id",
+        (_to_db_time(start), _to_db_time(end)),
+    ).fetchall()
+    return [_dose_from_row(row) for row in rows]
+
+
+def _insert_dose_ignoring_duplicates(
+    conn: sqlite3.Connection,
+    medicine_id: int,
+    due_at: datetime,
+    now_ist: datetime,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO doses
+            (medicine_id, due_at, status, attempts, next_prompt_at,
+             heard_text, english_text, updated_at)
+        VALUES (?, ?, ?, 0, NULL, NULL, NULL, ?)
+        """,
+        (medicine_id, _to_db_time(due_at), PENDING, _to_db_time(now_ist)),
+    )
+
+
+def ensure_today_doses(
+    now: datetime | None = None, db_path: str | Path | None = None
+) -> list[dict[str, Any]]:
+    """Idempotently create one dose per active medicine for today (Asia/Kolkata).
+
+    UNIQUE(medicine_id, due_at) makes repeated calls harmless.
+    """
+    now_ist = _resolve_now(now)
+    with _connect(db_path) as conn:
+        medicines = conn.execute(
+            "SELECT id, time_hhmm FROM medicines WHERE active = 1"
+        ).fetchall()
+        for medicine in medicines:
+            hour, minute = _parse_time_hhmm(medicine["time_hhmm"])
+            due_at = datetime(
+                now_ist.year, now_ist.month, now_ist.day, hour, minute, tzinfo=KOLKATA_TZ
+            )
+            _insert_dose_ignoring_duplicates(
+                conn, medicine["id"], due_at, now_ist
+            )
+        return _fetch_today_doses(conn, now_ist)
+
+
+def get_today_doses(
+    now: datetime | None = None, db_path: str | Path | None = None
+) -> list[dict[str, Any]]:
+    """Return today's doses ordered by due time without creating any."""
+    now_ist = _resolve_now(now)
+    with _connect(db_path) as conn:
+        return _fetch_today_doses(conn, now_ist)
+
+
+def create_demo_dose(
+    medicine_id: int,
+    now: datetime | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Create a dose due immediately for the Remind now / demo action."""
+    now_ist = _resolve_now(now)
+    with _connect(db_path) as conn:
+        exists = conn.execute(
+            "SELECT id FROM medicines WHERE id = ?", (medicine_id,)
+        ).fetchone()
+        if exists is None:
+            raise ValueError(f"Medicine {medicine_id} does not exist.")
+        cur = conn.execute(
+            """
+            INSERT INTO doses
+                (medicine_id, due_at, status, attempts, next_prompt_at,
+                 heard_text, english_text, updated_at)
+            VALUES (?, ?, ?, 0, NULL, NULL, NULL, ?)
+            """,
+            (medicine_id, _to_db_time(now_ist), PENDING, _to_db_time(now_ist)),
+        )
+        dose_id = cur.lastrowid
+        row = conn.execute("SELECT * FROM doses WHERE id = ?", (dose_id,)).fetchone()
+    return _dose_from_row(row)
+
+
+def get_dose(
+    dose_id: int, db_path: str | Path | None = None
+) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM doses WHERE id = ?", (dose_id,)).fetchone()
+    return _dose_from_row(row) if row is not None else None
+
+
+def _update_dose_row(conn: sqlite3.Connection, dose: Any) -> None:
+    dose_id = _field(dose, "id")
+    if dose_id is None:
+        raise ValueError("Dose id is required to save state.")
+    status = _field(dose, "status")
+    if status not in STATES:
+        raise ValueError(f"Unknown dose status: {status!r}")
+    attempts = _field(dose, "attempts", 0)
+    if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0:
+        raise ValueError(f"attempts must be a non-negative integer, got {attempts!r}")
+
+    due_at = _as_ist(_field(dose, "due_at"), "due_at")
+    next_prompt_at = _field(dose, "next_prompt_at")
+    updated_at = _as_ist(_field(dose, "updated_at"), "updated_at")
+
+    cur = conn.execute(
+        """
+        UPDATE doses
+        SET status = ?, attempts = ?, next_prompt_at = ?, heard_text = ?,
+            english_text = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            status,
+            attempts,
+            _to_db_time(next_prompt_at) if next_prompt_at is not None else None,
+            _field(dose, "heard_text"),
+            _field(dose, "english_text"),
+            _to_db_time(updated_at),
+            dose_id,
+        ),
+    )
+    if cur.rowcount == 0:
+        raise ValueError(f"Dose {dose_id} does not exist.")
+
+
+def save_dose(dose: Any, db_path: str | Path | None = None) -> dict[str, Any]:
+    """Persist an updated dose state and return the stored row."""
+    with _connect(db_path) as conn:
+        _update_dose_row(conn, dose)
+        row = conn.execute(
+            "SELECT * FROM doses WHERE id = ?", (_field(dose, "id"),)
+        ).fetchone()
+    return _dose_from_row(row)
+
+
+def get_next_due_dose(
+    now: datetime | None = None,
+    timings: DoseTimings = DEFAULT_TIMINGS,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Apply time transitions to today's doses and return the next ready one.
+
+    Pending, retry and missed transitions are saved. The returned dose is not
+    marked as prompted; call mark_prompted() and save_dose() after announcing.
+    """
+    now_ist = _resolve_now(now)
+    ensure_today_doses(now_ist, db_path)
+
+    with _connect(db_path) as conn:
+        doses = _fetch_today_doses(conn, now_ist)
+        updated_doses: list[dict[str, Any]] = []
+        for dose in doses:
+            advanced = advance_dose(dose, now_ist, timings)
+            _update_dose_row(conn, advanced)
+            updated_doses.append(advanced)
+
+    ready = [d for d in updated_doses if is_ready_to_prompt(d, now_ist, timings)]
+    if not ready:
+        return None
+    ready.sort(key=lambda d: (d["due_at"], d["id"]))
+    return ready[0]
