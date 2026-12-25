@@ -408,6 +408,25 @@ def save_dose(dose: Any, db_path: str | Path | None = None) -> dict[str, Any]:
     return _dose_from_row(row)
 
 
+def advance_today_doses(
+    now: datetime | None = None,
+    timings: DoseTimings = DEFAULT_TIMINGS,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Ensure today's doses exist, apply due/missed transitions, and return them."""
+    now_ist = _resolve_now(now)
+    ensure_today_doses(now_ist, db_path)
+
+    with _connect(db_path) as conn:
+        doses = _fetch_today_doses(conn, now_ist)
+        updated_doses: list[dict[str, Any]] = []
+        for dose in doses:
+            advanced = advance_dose(dose, now_ist, timings)
+            _update_dose_row(conn, advanced)
+            updated_doses.append(advanced)
+    return updated_doses
+
+
 def get_next_due_dose(
     now: datetime | None = None,
     timings: DoseTimings = DEFAULT_TIMINGS,
@@ -419,15 +438,7 @@ def get_next_due_dose(
     marked as prompted; call mark_prompted() and save_dose() after announcing.
     """
     now_ist = _resolve_now(now)
-    ensure_today_doses(now_ist, db_path)
-
-    with _connect(db_path) as conn:
-        doses = _fetch_today_doses(conn, now_ist)
-        updated_doses: list[dict[str, Any]] = []
-        for dose in doses:
-            advanced = advance_dose(dose, now_ist, timings)
-            _update_dose_row(conn, advanced)
-            updated_doses.append(advanced)
+    updated_doses = advance_today_doses(now_ist, timings, db_path)
 
     ready = [d for d in updated_doses if is_ready_to_prompt(d, now_ist, timings)]
     if not ready:
