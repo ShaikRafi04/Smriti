@@ -29,7 +29,7 @@ Smriti speaks to the elder in Hindi, Telugu or Kannada, listens to the answer, a
 |---|---|---|
 | pending | Not yet due | created |
 | reminding | Due, waiting for an answer | time reached |
-| taken | Clear yes | pending/reminding/later |
+| taken | Clear yes | pending/reminding/later/unclear |
 | later | Asked for more time; remind again in 10 min | reminding |
 | not_taken | Clear no | reminding |
 | unclear | Could not understand; ask again | reminding |

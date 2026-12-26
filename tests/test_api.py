@@ -393,6 +393,89 @@ def test_demo_creates_due_now_dose(auth_client):
     assert body["ui_labels"] == get_ui_labels("kn-IN")
 
 
+def test_next_marks_dose_prompted_and_waits_between_prompts(api_env, auth_client):
+    auth_client.post("/api/medicines", json={"name": "Morning", "time_hhmm": "09:00"})
+
+    first = auth_client.get("/api/next")
+    assert first.status_code == 200
+    dose = first.json()["dose"]
+    assert dose is not None
+    assert dose["attempts"] == 1
+    assert dose["status"] == "reminding"
+    next_prompt = api_env["now"] + timedelta(minutes=5)
+    assert dose["next_prompt_at"] == next_prompt.isoformat()
+    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    assert stored["attempts"] == 1
+    assert stored["next_prompt_at"] == next_prompt
+
+    api_env["set_now"](api_env["now"] + timedelta(seconds=10))
+    assert auth_client.get("/api/next").json() == {"dose": None}
+
+    api_env["set_now"](datetime(2026, 12, 26, 9, 5, tzinfo=IST))
+    second = auth_client.get("/api/next").json()["dose"]
+    assert second["attempts"] == 2
+    assert second["next_prompt_at"] == datetime(2026, 12, 26, 9, 10, tzinfo=IST).isoformat()
+
+    api_env["set_now"](datetime(2026, 12, 26, 9, 10, tzinfo=IST))
+    third = auth_client.get("/api/next").json()["dose"]
+    assert third["attempts"] == 3
+    assert third["next_prompt_at"] is None
+
+    api_env["set_now"](datetime(2026, 12, 26, 9, 11, tzinfo=IST))
+    assert auth_client.get("/api/next").json() == {"dose": None}
+
+
+def test_delete_medicine_removes_non_final_doses_but_keeps_final(api_env, auth_client):
+    med = auth_client.post(
+        "/api/medicines", json={"name": "Morning", "time_hhmm": "10:00"}
+    ).json()
+    open_doses = auth_client.get("/api/today").json()["doses"]
+    assert len(open_doses) == 1
+    open_id = open_doses[0]["id"]
+
+    final = auth_client.post(f"/api/demo/{med['id']}").json()
+    stored = db.get_dose(final["id"], db_path=api_env["db_path"])
+    stored["status"] = TAKEN
+    db.save_dose(stored, db_path=api_env["db_path"])
+
+    assert auth_client.delete(f"/api/medicines/{med['id']}").status_code == 200
+
+    remaining = auth_client.get("/api/today").json()["doses"]
+    assert [d["id"] for d in remaining] == [final["id"]]
+    assert remaining[0]["status"] == TAKEN
+    assert open_id not in [d["id"] for d in remaining]
+    assert auth_client.get("/api/next").json() == {"dose": None}
+
+
+def test_medicine_added_after_scheduled_time_skips_today_and_remind_now_works(
+    api_env, auth_client
+):
+    past = auth_client.post(
+        "/api/medicines", json={"name": "Morning", "time_hhmm": "08:00"}
+    )
+    assert past.status_code == 201
+    past_med = past.json()
+    assert past_med["created_at"] == api_env["now"].isoformat()
+
+    future = auth_client.post(
+        "/api/medicines", json={"name": "Evening", "time_hhmm": "20:00"}
+    ).json()
+
+    today = auth_client.get("/api/today").json()["doses"]
+    assert [d["medicine_id"] for d in today] == [future["id"]]
+
+    demo = auth_client.post(f"/api/demo/{past_med['id']}")
+    assert demo.status_code == 201
+    nxt = auth_client.get("/api/next").json()
+    assert nxt["dose"]["id"] == demo.json()["id"]
+
+    api_env["set_now"](datetime(2026, 12, 27, 9, 0, tzinfo=IST))
+    tomorrow = auth_client.get("/api/today").json()["doses"]
+    assert sorted(d["medicine_id"] for d in tomorrow) == sorted(
+        [past_med["id"], future["id"]]
+    )
+
+
 def test_next_returns_null_when_none_ready(api_env, auth_client):
     assert auth_client.get("/api/next").json() == {"dose": None}
 

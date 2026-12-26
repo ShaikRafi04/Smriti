@@ -172,8 +172,8 @@ def test_unclear_with_no_attempts_left_does_not_become_ready_again():
     assert not is_ready_to_prompt(result, T0 + timedelta(minutes=5))
 
 
-@pytest.mark.parametrize("status", [PENDING, REMINDING, LATER])
-def test_taken_allowed_from_pending_reminding_and_later(status):
+@pytest.mark.parametrize("status", [PENDING, REMINDING, LATER, UNCLEAR])
+def test_taken_allowed_from_pending_reminding_later_and_unclear(status):
     dose = make_dose(status=status)
     result = apply_reply(dose, "taken", "haan le li", T0 + timedelta(seconds=20))
     assert result.status == TAKEN
@@ -183,10 +183,8 @@ def test_taken_allowed_from_pending_reminding_and_later(status):
     assert not is_ready_to_prompt(result, T0 + timedelta(seconds=20))
 
 
-def test_taken_not_allowed_from_unclear():
-    dose = make_dose(status=UNCLEAR, next_prompt_at=T0 + timedelta(minutes=5))
-    with pytest.raises(ValueError):
-        apply_reply(dose, "taken", "yes", T0 + timedelta(seconds=10))
+def test_taken_allowed_from_constant_includes_unclear():
+    assert doses.TAKEN_ALLOWED_FROM == {PENDING, REMINDING, LATER, UNCLEAR}
 
 
 @pytest.mark.parametrize("status", sorted(FINAL_STATES))

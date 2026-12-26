@@ -13,6 +13,7 @@ from typing import Any
 
 from app.doses import (
     DEFAULT_TIMINGS,
+    FINAL_STATES,
     KOLKATA_TZ,
     PENDING,
     STATES,
@@ -30,7 +31,8 @@ CREATE TABLE IF NOT EXISTS medicines (
     name TEXT NOT NULL,
     time_hhmm TEXT NOT NULL,
     note TEXT DEFAULT '',
-    active INTEGER NOT NULL DEFAULT 1
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS doses (
@@ -112,11 +114,25 @@ def _seed_settings(conn: sqlite3.Connection) -> None:
     )
 
 
+LEGACY_CREATED_AT = "1970-01-01T00:00:00+05:30"
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(medicines)")}
+    if "created_at" not in columns:
+        conn.execute("ALTER TABLE medicines ADD COLUMN created_at TEXT")
+    conn.execute(
+        "UPDATE medicines SET created_at = ? WHERE created_at IS NULL",
+        (LEGACY_CREATED_AT,),
+    )
+
+
 def init_db(db_path: str | Path | None = None) -> Path:
     """Create tables and default settings if missing. Safe to call repeatedly."""
     path = _resolve_db_path(db_path)
     with _connect(path) as conn:
         conn.executescript(SCHEMA_SQL)
+        _migrate_schema(conn)
         _seed_settings(conn)
     return path
 
@@ -160,12 +176,14 @@ def update_settings(
 
 
 def _medicine_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    created_at = row["created_at"] if "created_at" in row.keys() else None
     return {
         "id": row["id"],
         "name": row["name"],
         "time_hhmm": row["time_hhmm"],
         "note": row["note"] or "",
         "active": bool(row["active"]),
+        "created_at": _from_db_time(created_at),
     }
 
 
@@ -190,6 +208,7 @@ def add_medicine(
     time_hhmm: str,
     note: str = "",
     db_path: str | Path | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Add an active medicine and return it."""
     if not isinstance(name, str) or not name.strip():
@@ -201,11 +220,13 @@ def add_medicine(
     if not isinstance(note, str):
         raise ValueError("Medicine note must be a string.")
     clean_note = note.strip()
+    created_at = _resolve_now(now)
 
     with _connect(db_path) as conn:
         cur = conn.execute(
-            "INSERT INTO medicines (name, time_hhmm, note, active) VALUES (?, ?, ?, 1)",
-            (clean_name, time_hhmm, clean_note),
+            "INSERT INTO medicines (name, time_hhmm, note, active, created_at) "
+            "VALUES (?, ?, ?, 1, ?)",
+            (clean_name, time_hhmm, clean_note, _to_db_time(created_at)),
         )
         medicine_id = cur.lastrowid
     medicine = get_medicine(medicine_id, db_path)
@@ -235,13 +256,21 @@ def list_medicines(
 
 
 def deactivate_medicine(medicine_id: int, db_path: str | Path | None = None) -> bool:
-    """Mark a medicine inactive; return True if it was active before."""
+    """Mark a medicine inactive, delete its non-final doses, and return True if active before."""
     with _connect(db_path) as conn:
         cur = conn.execute(
             "UPDATE medicines SET active = 0 WHERE id = ? AND active = 1",
             (medicine_id,),
         )
-        return cur.rowcount > 0
+        if cur.rowcount == 0:
+            return False
+        final_statuses = sorted(FINAL_STATES)
+        placeholders = ", ".join("?" for _ in final_statuses)
+        conn.execute(
+            f"DELETE FROM doses WHERE medicine_id = ? AND status NOT IN ({placeholders})",
+            (medicine_id, *final_statuses),
+        )
+        return True
 
 
 def _dose_from_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -305,13 +334,19 @@ def ensure_today_doses(
     now_ist = _resolve_now(now)
     with _connect(db_path) as conn:
         medicines = conn.execute(
-            "SELECT id, time_hhmm FROM medicines WHERE active = 1"
+            "SELECT id, time_hhmm, created_at FROM medicines WHERE active = 1"
         ).fetchall()
         for medicine in medicines:
             hour, minute = _parse_time_hhmm(medicine["time_hhmm"])
             due_at = datetime(
                 now_ist.year, now_ist.month, now_ist.day, hour, minute, tzinfo=KOLKATA_TZ
             )
+            created_at = _from_db_time(medicine["created_at"])
+            if (
+                created_at is not None
+                and created_at.replace(second=0, microsecond=0) > due_at
+            ):
+                continue
             _insert_dose_ignoring_duplicates(
                 conn, medicine["id"], due_at, now_ist
             )

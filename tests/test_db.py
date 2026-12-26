@@ -89,8 +89,10 @@ def test_add_medicine_validates_name_and_time(db_path):
 
 
 def test_ensure_today_doses_is_idempotent_and_skips_inactive(db_path):
-    active = db.add_medicine("Metformin", "08:30", db_path=db_path)
-    inactive = db.add_medicine("Old", "09:00", db_path=db_path)
+    active = db.add_medicine("Metformin", "08:30", db_path=db_path, now=T0 - timedelta(hours=1))
+    inactive = db.add_medicine(
+        "Old", "09:00", db_path=db_path, now=T0 - timedelta(hours=1)
+    )
     db.deactivate_medicine(inactive["id"], db_path=db_path)
 
     first = db.ensure_today_doses(T0, db_path)
@@ -106,7 +108,7 @@ def test_ensure_today_doses_is_idempotent_and_skips_inactive(db_path):
 
 
 def test_unique_constraint_prevents_duplicate_dose_for_same_medicine_and_day(db_path):
-    med = db.add_medicine("Metformin", "08:30", db_path=db_path)
+    med = db.add_medicine("Metformin", "08:30", db_path=db_path, now=T0 - timedelta(hours=1))
     db.ensure_today_doses(T0, db_path)
     db.ensure_today_doses(T0 + timedelta(hours=2), db_path)
     assert len(db.get_today_doses(T0, db_path)) == 1
@@ -122,10 +124,10 @@ def test_unique_constraint_prevents_duplicate_dose_for_same_medicine_and_day(db_
 
 
 def test_ensure_today_doses_adds_new_medicine_and_uses_next_day(db_path):
-    db.add_medicine("Metformin", "08:30", db_path=db_path)
+    db.add_medicine("Metformin", "08:30", db_path=db_path, now=T0 - timedelta(hours=1))
     db.ensure_today_doses(T0, db_path)
 
-    db.add_medicine("Vitamin", "20:00", db_path=db_path)
+    db.add_medicine("Vitamin", "20:00", db_path=db_path, now=T0)
     today = db.ensure_today_doses(T0, db_path)
     assert len(today) == 2
 
@@ -137,7 +139,7 @@ def test_ensure_today_doses_adds_new_medicine_and_uses_next_day(db_path):
 
 
 def test_create_demo_dose_is_due_immediately(db_path):
-    med = db.add_medicine("Metformin", "08:30", db_path=db_path)
+    med = db.add_medicine("Metformin", "08:30", db_path=db_path, now=T0 - timedelta(hours=1))
     now = T0 + timedelta(minutes=7)
     dose = db.create_demo_dose(med["id"], now, db_path)
     assert dose["medicine_id"] == med["id"]
@@ -157,7 +159,7 @@ def test_create_demo_dose_rejects_unknown_medicine(db_path):
 
 
 def test_get_next_due_dose_advances_pending_and_is_none_before_due(db_path):
-    med = db.add_medicine("Metformin", "08:30", db_path=db_path)
+    med = db.add_medicine("Metformin", "08:30", db_path=db_path, now=T0 - timedelta(hours=1))
     db.ensure_today_doses(T0, db_path)
 
     before_due = datetime(2026, 12, 26, 8, 29, tzinfo=IST)
@@ -177,7 +179,7 @@ def test_get_next_due_dose_advances_pending_and_is_none_before_due(db_path):
 
 
 def test_get_next_due_dose_saves_missed_and_returns_none(db_path):
-    db.add_medicine("Metformin", "08:30", db_path=db_path)
+    db.add_medicine("Metformin", "08:30", db_path=db_path, now=T0 - timedelta(hours=1))
     db.ensure_today_doses(T0, db_path)
 
     late = datetime(2026, 12, 26, 9, 0, tzinfo=IST)
@@ -188,8 +190,109 @@ def test_get_next_due_dose_saves_missed_and_returns_none(db_path):
     assert stored["updated_at"] == late
 
 
+def test_remove_medicine_deletes_non_final_doses_and_keeps_final_doses(db_path):
+    med = db.add_medicine("Metformin", "08:30", db_path=db_path, now=T0 - timedelta(hours=1))
+    statuses = [PENDING, REMINDING, TAKEN, "later", "not_taken", "unclear", MISSED]
+    dose_ids = {}
+    for index, status in enumerate(statuses, start=1):
+        dose = db.create_demo_dose(
+            med["id"], T0 + timedelta(minutes=index), db_path
+        )
+        if status != PENDING:
+            dose["status"] = status
+            db.save_dose(dose, db_path)
+        dose_ids[status] = dose["id"]
+
+    other = db.add_medicine("Other", "10:00", db_path=db_path, now=T0 - timedelta(hours=1))
+    other_dose = db.create_demo_dose(other["id"], T0 + timedelta(minutes=30), db_path)
+
+    assert db.deactivate_medicine(med["id"], db_path) is True
+
+    for status in (PENDING, REMINDING, "later", "unclear"):
+        assert db.get_dose(dose_ids[status], db_path) is None
+    for status in (TAKEN, "not_taken", MISSED):
+        assert db.get_dose(dose_ids[status], db_path) is not None
+        assert db.get_dose(dose_ids[status], db_path)["status"] == status
+    assert db.get_dose(other_dose["id"], db_path) is not None
+
+
+def test_add_medicine_stores_created_at(db_path):
+    now = T0 + timedelta(seconds=17)
+    med = db.add_medicine("Metformin", "08:30", db_path=db_path, now=now)
+    assert med["created_at"] == now
+    with sqlite3.connect(db_path) as conn:
+        stored = conn.execute(
+            "SELECT created_at FROM medicines WHERE id = ?", (med["id"],)
+        ).fetchone()[0]
+    assert stored == now.isoformat()
+
+
+def test_medicine_added_after_its_time_gets_no_dose_today_and_starts_tomorrow(db_path):
+    added_at = datetime(2026, 12, 26, 9, 0, 7, tzinfo=IST)
+    med = db.add_medicine("Morning", "08:30", db_path=db_path, now=added_at)
+
+    assert db.ensure_today_doses(T0, db_path) == []
+
+    tomorrow = T0 + timedelta(days=1)
+    doses = db.ensure_today_doses(tomorrow, db_path)
+    assert len(doses) == 1
+    assert doses[0]["medicine_id"] == med["id"]
+    assert doses[0]["due_at"] == datetime(2026, 12, 27, 8, 30, tzinfo=IST)
+
+
+def test_medicine_added_in_same_minute_as_due_time_still_gets_today_dose(db_path):
+    added_at = datetime(2026, 12, 26, 8, 30, 45, tzinfo=IST)
+    med = db.add_medicine("Exact minute", "08:30", db_path=db_path, now=added_at)
+
+    doses = db.ensure_today_doses(T0, db_path)
+    assert [d["medicine_id"] for d in doses] == [med["id"]]
+
+
+def test_medicine_added_before_its_time_gets_today_dose(db_path):
+    added_at = datetime(2026, 12, 26, 8, 0, tzinfo=IST)
+    med = db.add_medicine("Later", "08:30", db_path=db_path, now=added_at)
+
+    doses = db.ensure_today_doses(T0, db_path)
+    assert [d["medicine_id"] for d in doses] == [med["id"]]
+
+
+def test_init_db_migrates_existing_medicines_table_without_created_at(tmp_path):
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE medicines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                time_hhmm TEXT NOT NULL,
+                note TEXT DEFAULT '',
+                active INTEGER NOT NULL DEFAULT 1
+            );
+            INSERT INTO medicines (name, time_hhmm, note, active)
+            VALUES ('Legacy', '08:30', '', 1);
+            """
+        )
+
+    db.init_db(path)
+
+    with sqlite3.connect(path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(medicines)")}
+        legacy_created = conn.execute(
+            "SELECT created_at FROM medicines WHERE name = 'Legacy'"
+        ).fetchone()[0]
+    assert "created_at" in columns
+    assert legacy_created is not None
+
+    legacy_doses = db.ensure_today_doses(T0, path)
+    assert len(legacy_doses) == 1
+
+    new = db.add_medicine("New", "08:00", db_path=path, now=T0)
+    assert new["created_at"] == T0
+    assert [d["id"] for d in db.ensure_today_doses(T0, path)] == [legacy_doses[0]["id"]]
+
+
 def test_get_next_due_dose_skips_final_and_waits_for_next_prompt_at(db_path):
-    med = db.add_medicine("Metformin", "08:30", db_path=db_path)
+    med = db.add_medicine("Metformin", "08:30", db_path=db_path, now=T0 - timedelta(hours=1))
     db.ensure_today_doses(T0, db_path)
     due = datetime(2026, 12, 26, 8, 30, tzinfo=IST)
 
@@ -210,7 +313,7 @@ def test_get_next_due_dose_skips_final_and_waits_for_next_prompt_at(db_path):
 
 
 def test_save_dose_persists_updated_state_and_parses_kolkata_times(db_path):
-    med = db.add_medicine("Metformin", "08:30", db_path=db_path)
+    med = db.add_medicine("Metformin", "08:30", db_path=db_path, now=T0 - timedelta(hours=1))
     dose = db.create_demo_dose(med["id"], T0, db_path)
 
     next_at = T0 + timedelta(minutes=5)

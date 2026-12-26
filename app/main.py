@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app import db, sarvam
-from app.doses import FINAL_STATES, KOLKATA_TZ, advance_dose, apply_reply
+from app.doses import FINAL_STATES, KOLKATA_TZ, advance_dose, apply_reply, mark_prompted
 from app.languages import (
     DEFAULT_LANGUAGE,
     format_reminder,
@@ -307,6 +307,7 @@ def api_add_medicine(body: MedicineCreateRequest) -> dict[str, Any]:
             time_hhmm=body.time_hhmm,
             note=body.note,
             db_path=DB_PATH,
+            now=_now(),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -348,6 +349,7 @@ def api_next() -> dict[str, Any]:
     dose = db.get_next_due_dose(now=now, db_path=DB_PATH)
     if dose is None:
         return {"dose": None}
+    dose = db.save_dose(mark_prompted(dose, now), db_path=DB_PATH)
     lang = db.get_settings(db_path=DB_PATH)["language"]
     medicine = db.get_medicine(dose["medicine_id"], db_path=DB_PATH)
     return {
