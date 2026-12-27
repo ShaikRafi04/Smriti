@@ -434,7 +434,7 @@
     retryAction = null;
     loopBusy = true;
     hideAllButtons();
-    setState("waiting");
+    setState("answer");
     speakBtn.textContent = label("speak") || "Speak";
     speakBtn.hidden = false;
     clearAnswerTimer();

@@ -846,3 +846,4 @@ body > .container:not(.dashboard):not(.elder-page) h1::after { margin-inline: au
 .elder-pin-input { border: 2px solid var(--brand-deep); }
 [hidden] { display: none !important; }
 *, *::before, *::after { box-sizing: border-box; }
+.elder-state-card.state-answer { background: #dcfce7; border-color: #146c2e; }

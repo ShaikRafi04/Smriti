@@ -78,6 +78,7 @@ def test_ui_labels_have_all_elder_screen_keys(lang):
         "stop",
         "retry",
         "waiting",
+        "answer",
         "speaking",
         "listening",
         "thinking",
