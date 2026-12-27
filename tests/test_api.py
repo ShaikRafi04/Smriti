@@ -21,6 +21,17 @@ def test_hello_page_loads():
     assert response.status_code == 200
     assert "Smriti" in response.text
     assert "Not medical advice" in response.text
+    assert 'href="/elder"' in response.text
+    assert 'href="/family"' in response.text
+
+
+def test_elder_page_serves_elder_html():
+    client = TestClient(app)
+    response = client.get("/elder")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "Not medical advice" in response.text
+    assert "/static/elder.js" in response.text
 
 
 def test_family_page_serves_family_html():
@@ -257,6 +268,7 @@ def test_login_fails_closed_when_env_missing(api_env, monkeypatch):
         ("POST", "/api/demo/1"),
         ("GET", "/api/next"),
         ("GET", "/api/doses/1/audio"),
+        ("GET", "/api/doses/1/confirmation-audio?status=taken"),
         ("POST", "/api/doses/1/reply"),
     ],
 )
@@ -274,6 +286,7 @@ def test_protected_routes_reject_missing_cookie(api_env, method, path):
         ("GET", "/api/today"),
         ("GET", "/api/next"),
         ("GET", "/api/doses/1/audio"),
+        ("GET", "/api/doses/1/confirmation-audio?status=taken"),
         ("POST", "/api/doses/1/reply"),
     ],
 )
@@ -393,19 +406,26 @@ def test_demo_creates_due_now_dose(auth_client):
     assert body["ui_labels"] == get_ui_labels("kn-IN")
 
 
-def test_next_marks_dose_prompted_and_waits_between_prompts(api_env, auth_client):
+def test_next_marks_dose_prompted_and_waits_between_prompts(api_env, auth_client, monkeypatch):
+    fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    monkeypatch.setattr(main.sarvam, "speak", MagicMock(return_value=fake_wav))
     auth_client.post("/api/medicines", json={"name": "Morning", "time_hhmm": "09:00"})
 
+    # /api/next returns the ready dose without incrementing attempts.
     first = auth_client.get("/api/next")
     assert first.status_code == 200
     dose = first.json()["dose"]
     assert dose is not None
-    assert dose["attempts"] == 1
+    assert dose["attempts"] == 0
     assert dose["status"] == "reminding"
+
+    # Fetching /api/doses/{id}/audio announces it and calls mark_prompted().
+    audio1 = auth_client.get(f"/api/doses/{dose['id']}/audio")
+    assert audio1.status_code == 200
     next_prompt = api_env["now"] + timedelta(minutes=5)
-    assert dose["next_prompt_at"] == next_prompt.isoformat()
     stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
     assert stored["attempts"] == 1
+    assert stored["status"] == "reminding"
     assert stored["next_prompt_at"] == next_prompt
 
     api_env["set_now"](api_env["now"] + timedelta(seconds=10))
@@ -413,16 +433,35 @@ def test_next_marks_dose_prompted_and_waits_between_prompts(api_env, auth_client
 
     api_env["set_now"](datetime(2026, 12, 26, 9, 5, tzinfo=IST))
     second = auth_client.get("/api/next").json()["dose"]
-    assert second["attempts"] == 2
-    assert second["next_prompt_at"] == datetime(2026, 12, 26, 9, 10, tzinfo=IST).isoformat()
+    assert second["attempts"] == 1
+    assert auth_client.get(f"/api/doses/{second['id']}/audio").status_code == 200
+    stored2 = db.get_dose(second["id"], db_path=api_env["db_path"])
+    assert stored2["attempts"] == 2
+    assert stored2["next_prompt_at"] == datetime(2026, 12, 26, 9, 10, tzinfo=IST)
 
     api_env["set_now"](datetime(2026, 12, 26, 9, 10, tzinfo=IST))
     third = auth_client.get("/api/next").json()["dose"]
-    assert third["attempts"] == 3
-    assert third["next_prompt_at"] is None
+    assert third["attempts"] == 2
+    assert auth_client.get(f"/api/doses/{third['id']}/audio").status_code == 200
+    stored3 = db.get_dose(third["id"], db_path=api_env["db_path"])
+    assert stored3["attempts"] == 3
+    assert stored3["next_prompt_at"] is None
 
     api_env["set_now"](datetime(2026, 12, 26, 9, 11, tzinfo=IST))
     assert auth_client.get("/api/next").json() == {"dose": None}
+
+
+def test_next_include_labels_returns_ui_labels_when_none_due(api_env, auth_client):
+    assert auth_client.get("/api/next").json() == {"dose": None}
+
+    auth_client.put("/api/settings", json={"language": "hi-IN"})
+    resp = auth_client.get("/api/next", params={"include_labels": "1"})
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "dose": None,
+        "language": "hi-IN",
+        "ui_labels": get_ui_labels("hi-IN"),
+    }
 
 
 def test_delete_medicine_removes_non_final_doses_but_keeps_final(api_env, auth_client):
@@ -514,7 +553,7 @@ def test_dose_audio_formats_reminder_and_returns_wav(auth_client, monkeypatch):
     assert "खाने के बाद" in spoken_text
 
 
-def test_dose_audio_returns_502_on_sarvam_error(auth_client, monkeypatch):
+def test_dose_audio_returns_502_on_sarvam_error(api_env, auth_client, monkeypatch):
     monkeypatch.setattr(
         main.sarvam, "speak", MagicMock(side_effect=sarvam.SarvamError("TTS down"))
     )
@@ -522,6 +561,110 @@ def test_dose_audio_returns_502_on_sarvam_error(auth_client, monkeypatch):
     dose = auth_client.post(f"/api/demo/{med['id']}").json()
 
     resp = auth_client.get(f"/api/doses/{dose['id']}/audio")
+    assert resp.status_code == 502
+    assert "TTS down" in resp.json()["detail"]
+    # Failed TTS must not burn an attempt.
+    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    assert stored["attempts"] == 0
+    assert stored["next_prompt_at"] is None
+
+
+def test_dose_audio_rejects_final_or_exhausted_dose_with_409(api_env, auth_client, monkeypatch):
+    speak_mock = MagicMock(return_value=b"RIFF\x24\x00\x00\x00WAVEfmt ")
+    monkeypatch.setattr(main.sarvam, "speak", speak_mock)
+
+    med = auth_client.post("/api/medicines", json={"name": "BP", "time_hhmm": "09:00"}).json()
+    dose = auth_client.post(f"/api/demo/{med['id']}").json()
+    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    stored["status"] = TAKEN
+    db.save_dose(stored, db_path=api_env["db_path"])
+
+    assert auth_client.get(f"/api/doses/{dose['id']}/audio").status_code == 409
+    speak_mock.assert_not_called()
+
+    med2 = auth_client.post("/api/medicines", json={"name": "Sugar", "time_hhmm": "09:00"}).json()
+    dose2 = auth_client.post(f"/api/demo/{med2['id']}").json()
+    stored2 = db.get_dose(dose2["id"], db_path=api_env["db_path"])
+    stored2["attempts"] = 3
+    db.save_dose(stored2, db_path=api_env["db_path"])
+
+    assert auth_client.get(f"/api/doses/{dose2['id']}/audio").status_code == 409
+    speak_mock.assert_not_called()
+
+
+def test_dose_audio_increments_attempts_and_sets_next_prompt_at(api_env, auth_client, monkeypatch):
+    fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    monkeypatch.setattr(main.sarvam, "speak", MagicMock(return_value=fake_wav))
+
+    med = auth_client.post("/api/medicines", json={"name": "BP", "time_hhmm": "09:00"}).json()
+    dose = auth_client.post(f"/api/demo/{med['id']}").json()
+    assert dose["attempts"] == 0
+    assert dose["next_prompt_at"] is None
+
+    resp = auth_client.get(f"/api/doses/{dose['id']}/audio")
+    assert resp.status_code == 200
+    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    assert stored["status"] == "reminding"
+    assert stored["attempts"] == 1
+    assert stored["next_prompt_at"] == api_env["now"] + timedelta(minutes=5)
+
+
+@pytest.mark.parametrize("lang", ["hi-IN", "te-IN", "kn-IN"])
+@pytest.mark.parametrize("status", ["taken", "later", "not_taken", "unclear"])
+def test_dose_confirmation_audio_valid_statuses(auth_client, monkeypatch, lang, status):
+    fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    speak_mock = MagicMock(return_value=fake_wav)
+    monkeypatch.setattr(main.sarvam, "speak", speak_mock)
+
+    auth_client.put("/api/settings", json={"language": lang})
+    med = auth_client.post("/api/medicines", json={"name": "BP", "time_hhmm": "09:00"}).json()
+    dose = auth_client.post(f"/api/demo/{med['id']}").json()
+
+    resp = auth_client.get(
+        f"/api/doses/{dose['id']}/confirmation-audio",
+        params={"status": status},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("audio/wav")
+    assert resp.content == fake_wav
+    speak_mock.assert_called_once_with(get_spoken_line(lang, status), lang)
+
+
+@pytest.mark.parametrize("bad_status", ["pending", "reminding", "missed", "unknown", ""])
+def test_dose_confirmation_audio_rejects_invalid_status(auth_client, monkeypatch, bad_status):
+    speak_mock = MagicMock()
+    monkeypatch.setattr(main.sarvam, "speak", speak_mock)
+
+    med = auth_client.post("/api/medicines", json={"name": "BP", "time_hhmm": "09:00"}).json()
+    dose = auth_client.post(f"/api/demo/{med['id']}").json()
+
+    resp = auth_client.get(
+        f"/api/doses/{dose['id']}/confirmation-audio",
+        params={"status": bad_status},
+    )
+    assert resp.status_code == 400
+    speak_mock.assert_not_called()
+
+
+def test_dose_confirmation_audio_404_and_502(auth_client, monkeypatch):
+    speak_mock = MagicMock(side_effect=sarvam.SarvamError("TTS down"))
+    monkeypatch.setattr(main.sarvam, "speak", speak_mock)
+
+    assert (
+        auth_client.get(
+            "/api/doses/9999/confirmation-audio",
+            params={"status": "taken"},
+        ).status_code
+        == 404
+    )
+    speak_mock.assert_not_called()
+
+    med = auth_client.post("/api/medicines", json={"name": "BP", "time_hhmm": "09:00"}).json()
+    dose = auth_client.post(f"/api/demo/{med['id']}").json()
+    resp = auth_client.get(
+        f"/api/doses/{dose['id']}/confirmation-audio",
+        params={"status": "taken"},
+    )
     assert resp.status_code == 502
     assert "TTS down" in resp.json()["detail"]
 

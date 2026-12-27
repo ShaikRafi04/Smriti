@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app import db, sarvam
-from app.doses import FINAL_STATES, KOLKATA_TZ, advance_dose, apply_reply, mark_prompted
+from app.doses import FINAL_STATES, KOLKATA_TZ, REPLY_LABELS, advance_dose, apply_reply, mark_prompted
 from app.languages import (
     DEFAULT_LANGUAGE,
     format_reminder,
@@ -66,11 +66,71 @@ HELLO_HTML = """<!doctype html>
     <h1>Smriti</h1>
     <p>Hello! Smriti voice medicine reminder is running.</p>
     <nav class="home-links" aria-label="Pages">
+      <a href="/elder" class="nav-link">Elder Page</a>
       <a href="/family" class="nav-link">Family Dashboard</a>
       <a href="/test" class="nav-link nav-link-secondary">Voice Loop Test</a>
     </nav>
   </main>
   <footer>A reminder aid only. Not medical advice.</footer>
+</body>
+</html>
+"""
+
+TEST_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smriti — Voice Loop Test</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="container voice-test">
+    <header class="page-header">
+      <h1>Smriti</h1>
+      <p class="subtitle">Voice Loop Test</p>
+    </header>
+
+    <section class="control-group">
+      <label for="lang-select" class="field-label">Language</label>
+      <select id="lang-select" class="lang-select">
+        <option value="kn-IN" selected>Kannada (kn-IN)</option>
+        <option value="hi-IN">Hindi (hi-IN)</option>
+        <option value="te-IN">Telugu (te-IN)</option>
+      </select>
+    </section>
+
+    <section class="button-stack">
+      <button id="play-btn" type="button" class="big-btn btn-play">
+        Play Reminder
+      </button>
+      <button id="record-btn" type="button" class="big-btn btn-record">
+        Record
+      </button>
+    </section>
+
+    <p id="status" class="status" role="status" aria-live="polite">
+      Ready. Choose a language, then tap Play Reminder or Record.
+    </p>
+
+    <p id="timer" class="timer" hidden>0 / 10 s</p>
+
+    <div id="error-box" class="error-box" role="alert" hidden></div>
+
+    <section id="result-card" class="result-card" hidden>
+      <div class="result-row">
+        <span class="result-heading">Heard</span>
+        <p id="transcript-text" class="transcript-text">—</p>
+      </div>
+      <div class="result-row">
+        <span class="result-heading">Label</span>
+        <span id="label-badge" class="label-badge label-unclear">unclear</span>
+      </div>
+    </section>
+  </main>
+
+  <footer>A reminder aid only. Not medical advice.</footer>
+  <script src="/static/app.js"></script>
 </body>
 </html>
 """
@@ -191,14 +251,19 @@ def hello() -> str:
     return HELLO_HTML
 
 
+@app.get("/elder")
+def elder_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "elder.html", media_type="text/html")
+
+
 @app.get("/family")
 def family_page() -> FileResponse:
     return FileResponse(STATIC_DIR / "family.html", media_type="text/html")
 
 
-@app.get("/test")
-def test_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "elder.html", media_type="text/html")
+@app.get("/test", response_class=HTMLResponse)
+def test_page() -> str:
+    return TEST_HTML
 
 
 @app.get("/api/test/speak")
@@ -344,12 +409,18 @@ def api_demo(medicine_id: int) -> dict[str, Any]:
 
 
 @app.get("/api/next", dependencies=[Depends(require_auth)])
-def api_next() -> dict[str, Any]:
+def api_next(include_labels: bool = Query(False)) -> dict[str, Any]:
     now = _now()
     dose = db.get_next_due_dose(now=now, db_path=DB_PATH)
     if dose is None:
+        if include_labels:
+            lang = db.get_settings(db_path=DB_PATH)["language"]
+            return {
+                "dose": None,
+                "language": lang,
+                "ui_labels": get_ui_labels(lang),
+            }
         return {"dose": None}
-    dose = db.save_dose(mark_prompted(dose, now), db_path=DB_PATH)
     lang = db.get_settings(db_path=DB_PATH)["language"]
     medicine = db.get_medicine(dose["medicine_id"], db_path=DB_PATH)
     return {
@@ -368,8 +439,45 @@ def api_dose_audio(dose_id: int) -> Response:
     if medicine is None:
         raise HTTPException(status_code=404, detail="Medicine not found.")
 
+    now = _now()
+    if dose["status"] in FINAL_STATES:
+        raise HTTPException(status_code=409, detail="Dose is already in a final state.")
+
+    advanced = advance_dose(dose, now)
+    if advanced["status"] in FINAL_STATES:
+        db.save_dose(advanced, db_path=DB_PATH)
+        raise HTTPException(status_code=409, detail="Dose is already in a final state.")
+
+    try:
+        updated_dose = mark_prompted(advanced, now)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
     lang = db.get_settings(db_path=DB_PATH)["language"]
     text = format_reminder(lang, medicine["name"], medicine["note"])
+    try:
+        audio_bytes = sarvam.speak(text, lang)
+    except sarvam.SarvamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+    db.save_dose(updated_dose, db_path=DB_PATH)
+    return Response(content=audio_bytes, media_type="audio/wav")
+
+
+@app.get("/api/doses/{dose_id}/confirmation-audio", dependencies=[Depends(require_auth)])
+def api_dose_confirmation_audio(dose_id: int, status: str = Query(...)) -> Response:
+    if status not in REPLY_LABELS:
+        allowed = ", ".join(sorted(REPLY_LABELS))
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid status {status!r}. Expected one of: {allowed}.",
+        )
+    dose = db.get_dose(dose_id, db_path=DB_PATH)
+    if dose is None:
+        raise HTTPException(status_code=404, detail="Dose not found.")
+
+    lang = db.get_settings(db_path=DB_PATH)["language"]
+    text = get_spoken_line(lang, status)
     try:
         audio_bytes = sarvam.speak(text, lang)
     except sarvam.SarvamError as exc:

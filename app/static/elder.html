@@ -3,55 +3,76 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Smriti — Voice Loop Test</title>
+  <title>Smriti</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
-  <main class="container voice-test">
-    <header class="page-header">
+<body class="elder-body">
+  <main class="container elder-page">
+    <header class="elder-header">
       <h1>Smriti</h1>
-      <p class="subtitle">Voice Loop Test</p>
     </header>
 
-    <section class="control-group">
-      <label for="lang-select" class="field-label">Language</label>
-      <select id="lang-select" class="lang-select">
-        <option value="kn-IN" selected>Kannada (kn-IN)</option>
-        <option value="hi-IN">Hindi (hi-IN)</option>
-        <option value="te-IN">Telugu (te-IN)</option>
-      </select>
+    <section id="elder-loading" class="elder-state-card" role="status" aria-live="polite">
+      <p class="elder-state-text">…</p>
     </section>
 
-    <section class="button-stack">
-      <button id="play-btn" type="button" class="big-btn btn-play">
-        Play Reminder
-      </button>
-      <button id="record-btn" type="button" class="big-btn btn-record">
-        Record
+    <section id="elder-login-view" class="card login-card elder-login" hidden>
+      <h2>Enter Family PIN</h2>
+      <p class="helper-text">Sign in once on this device to start voice reminders.</p>
+      <form id="elder-login-form" class="stack-form">
+        <div class="field-group">
+          <label for="elder-pin-input" class="field-label">PIN</label>
+          <input
+            id="elder-pin-input"
+            name="pin"
+            type="password"
+            inputmode="numeric"
+            autocomplete="current-password"
+            class="text-input elder-pin-input"
+            placeholder="Enter PIN"
+            required
+          >
+        </div>
+        <div id="elder-login-error" class="inline-feedback is-error" role="alert" hidden></div>
+        <button id="elder-login-btn" type="submit" class="elder-btn elder-btn-start">
+          Sign in
+        </button>
+      </form>
+    </section>
+
+    <section id="elder-start-view" class="elder-stage" hidden>
+      <button id="elder-start-btn" type="button" class="elder-btn elder-btn-start">
+        Start
       </button>
     </section>
 
-    <p id="status" class="status" role="status" aria-live="polite">
-      Ready. Choose a language, then tap Play Reminder or Record.
-    </p>
-
-    <p id="timer" class="timer" hidden>0 / 10 s</p>
-
-    <div id="error-box" class="error-box" role="alert" hidden></div>
-
-    <section id="result-card" class="result-card" hidden>
-      <div class="result-row">
-        <span class="result-heading">Heard</span>
-        <p id="transcript-text" class="transcript-text">—</p>
+    <section id="elder-main-view" class="elder-stage" hidden>
+      <div id="elder-state-banner" class="elder-state-card state-waiting" role="status" aria-live="polite">
+        <p id="elder-state-text" class="elder-state-text"></p>
       </div>
-      <div class="result-row">
-        <span class="result-heading">Label</span>
-        <span id="label-badge" class="label-badge label-unclear">unclear</span>
-      </div>
+
+      <section id="elder-dose-card" class="elder-dose-card" hidden>
+        <h2 id="elder-med-name" class="elder-med-name"></h2>
+        <p id="elder-med-note" class="elder-med-note" hidden></p>
+      </section>
+
+      <p id="elder-timer" class="elder-timer" hidden>0 / 10 s</p>
+
+      <button id="elder-speak-btn" type="button" class="elder-btn elder-btn-speak" hidden>
+        Speak
+      </button>
+
+      <button id="elder-stop-btn" type="button" class="elder-btn elder-btn-stop" hidden>
+        Stop
+      </button>
+
+      <button id="elder-retry-btn" type="button" class="elder-btn elder-btn-retry" hidden>
+        Retry
+      </button>
     </section>
   </main>
 
-  <footer>A reminder aid only. Not medical advice.</footer>
-  <script src="/static/app.js"></script>
+  <footer class="elder-footer">A reminder aid only. Not medical advice.</footer>
+  <script src="/static/elder.js"></script>
 </body>
 </html>
