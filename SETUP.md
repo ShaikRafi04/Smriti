@@ -35,6 +35,7 @@ Open `.env` and fill in your own values (never commit `.env` or share it):
 - `SARVAM_API_KEY` — your Sarvam API key
 - `APP_PIN` — a short PIN for the family dashboard and elder device login
 - `APP_SECRET` — a long random string used to sign login cookies
+- `COOKIE_SECURE` — keep `false` locally on `http://127.0.0.1:8000`; set to `true` in production over HTTPS (e.g., Render)
 
 ## Run the app
 With `.venv` activated:
@@ -43,9 +44,45 @@ With `.venv` activated:
 uvicorn app.main:app --reload
 ```
 
-Open `http://localhost:8000` in your browser. Press `Ctrl+C` in the terminal to stop the server.
+Open `http://127.0.0.1:8000` in your browser. Press `Ctrl+C` in the terminal to stop the server.
 
 ## Run tests
 ```powershell
 pytest
 ```
+
+## Deploy on Render (HTTPS)
+Render gives your app an `https://...onrender.com` URL automatically, which mobile browsers require for microphone access.
+
+### 1. Push your code to GitHub
+Make sure `.env`, `*.db`, `cache/`, and `*.wav` are NOT committed (they are already listed in `.gitignore`). Run `git status` before pushing to double-check.
+
+### 2. Create the service on Render (using `render.yaml`)
+1. Go to [https://dashboard.render.com](https://dashboard.render.com) and sign in (or create a free account).
+2. Click **New +** (top right) → **Blueprint**.
+3. Connect your GitHub account if asked, then select your **Smriti** repository.
+4. Render reads `render.yaml` automatically (`pip install -r requirements.txt`, `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, health check `/health`, and `COOKIE_SECURE=true`).
+5. On the prompt for environment variables marked `sync: false`, fill in:
+   - `SARVAM_API_KEY`: your real Sarvam API key
+   - `APP_PIN`: your chosen PIN (e.g., 4–6 digits)
+   - `APP_SECRET`: a long random secret string (you can generate one locally with `python -c "import secrets; print(secrets.token_hex(32))"`)
+6. Click **Apply** (or **Create Blueprint** / **Deploy**).
+
+*(Alternative without Blueprint: **New +** → **Web Service** → pick your repo → Runtime: **Python** → Build Command: `pip install -r requirements.txt` → Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT` → Instance Type: **Free** → add the four environment variables below in **Environment** → **Advanced** → Health Check Path: `/health` → **Create Web Service**.)*
+
+### 3. Environment variables to confirm on Render
+In your service → **Environment**:
+| Key | Value |
+|---|---|
+| `SARVAM_API_KEY` | your Sarvam API key |
+| `APP_PIN` | your chosen PIN |
+| `APP_SECRET` | long random string |
+| `COOKIE_SECURE` | `true` |
+
+### 4. Verify the live site
+1. Wait until the deploy status shows **Live** and open `https://<your-app>.onrender.com/health` — you should see `{"ok":true}`.
+2. Open `https://<your-app>.onrender.com/family` and log in with `APP_PIN`.
+3. Add a **demo** medicine only (do not enter real personal or health data on a public link).
+4. Open `https://<your-app>.onrender.com/elder` on a phone over HTTPS, log in with `APP_PIN`, tap **Start**, allow the microphone, and test a reminder using **Remind now** from `/family`.
+
+> **Good to know:** On Render's free plan, the server sleeps after ~15 minutes of inactivity (first load takes ~30–60 seconds) and the local SQLite database (`smriti.db`) resets on redeploy or restart. Open the page a minute before any live demo.

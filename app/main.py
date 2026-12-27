@@ -251,6 +251,11 @@ def hello() -> str:
     return HELLO_HTML
 
 
+@app.get("/health")
+def health() -> dict[str, bool]:
+    return {"ok": True}
+
+
 @app.get("/elder")
 def elder_page() -> FileResponse:
     return FileResponse(STATIC_DIR / "elder.html", media_type="text/html")
@@ -337,7 +342,7 @@ def api_login(body: LoginRequest) -> JSONResponse:
         samesite="lax",
         path="/",
         max_age=SESSION_MAX_AGE_SECONDS,
-        secure=os.getenv("COOKIE_SECURE", "").lower() == "true",
+        secure=os.getenv("COOKIE_SECURE", "").strip().lower() == "true",
     )
     return response
 

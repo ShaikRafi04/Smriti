@@ -25,6 +25,13 @@ def test_hello_page_loads():
     assert 'href="/family"' in response.text
 
 
+def test_health_check_unauthenticated():
+    client = TestClient(app)
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+
 def test_elder_page_serves_elder_html():
     client = TestClient(app)
     response = client.get("/elder")
@@ -226,7 +233,8 @@ def auth_client(api_env):
     return client
 
 
-def test_login_sets_httponly_samesite_cookie(api_env):
+def test_login_sets_httponly_samesite_cookie(api_env, monkeypatch):
+    monkeypatch.delenv("COOKIE_SECURE", raising=False)
     client = TestClient(app)
     resp = client.post("/api/login", json={"pin": TEST_PIN})
 
@@ -234,7 +242,27 @@ def test_login_sets_httponly_samesite_cookie(api_env):
     set_cookie = resp.headers.get("set-cookie", "")
     assert "httponly" in set_cookie.lower()
     assert "samesite=lax" in set_cookie.lower()
+    assert "secure" not in set_cookie.lower()
     assert main.SESSION_COOKIE_NAME in client.cookies
+
+
+def test_login_cookie_secure_flag_respects_env(api_env, monkeypatch):
+    client = TestClient(app)
+
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    resp_false = client.post("/api/login", json={"pin": TEST_PIN})
+    assert resp_false.status_code == 200
+    assert "secure" not in resp_false.headers.get("set-cookie", "").lower()
+
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    resp_true = client.post("/api/login", json={"pin": TEST_PIN})
+    assert resp_true.status_code == 200
+    assert "secure" in resp_true.headers.get("set-cookie", "").lower()
+
+    monkeypatch.setenv("COOKIE_SECURE", " true ")
+    resp_ws = client.post("/api/login", json={"pin": TEST_PIN})
+    assert resp_ws.status_code == 200
+    assert "secure" in resp_ws.headers.get("set-cookie", "").lower()
 
 
 def test_login_wrong_pin_returns_401(api_env):
