@@ -5,6 +5,8 @@
   const POLL_INTERVAL_MS = 5000;
   const MAX_RECORD_SECONDS = 10;
   const POST_CONFIRM_DELAY_MS = 2500;
+  const ANSWER_TIMEOUT_MS = 60000;
+  const MAX_UNCLEAR_RETRIES = 2;
   const MIME_CANDIDATES = [
     "audio/webm;codecs=opus",
     "audio/webm",
@@ -50,6 +52,9 @@
   let started = false;
   let pollTimer = null;
   let resumeTimer = null;
+  let answerTimer = null;
+  let unclearRetries = 0;
+  let wakeLock = null;
   let pollInFlight = false;
   let loopBusy = false;
 
@@ -160,6 +165,22 @@
     }
   }
 
+  function clearAnswerTimer() {
+    if (answerTimer !== null) {
+      clearTimeout(answerTimer);
+      answerTimer = null;
+    }
+  }
+
+  async function keepScreenOn() {
+    if (!("wakeLock" in navigator)) return;
+    try {
+      wakeLock = await navigator.wakeLock.request("screen");
+    } catch (_) {
+      wakeLock = null;
+    }
+  }
+
   function clearResumeTimer() {
     if (resumeTimer !== null) {
       clearTimeout(resumeTimer);
@@ -179,6 +200,8 @@
 
   function resetCycle() {
     clearResumeTimer();
+    clearAnswerTimer();
+    unclearRetries = 0;
     clearAudio();
     clearRecordingTimers();
     releaseStream();
@@ -414,6 +437,11 @@
     setState("waiting");
     speakBtn.textContent = label("speak") || "Speak";
     speakBtn.hidden = false;
+    clearAnswerTimer();
+    // No answer: go back to waiting so the server can remind again.
+    answerTimer = setTimeout(() => {
+      enterWaiting({ resumePoll: true });
+    }, ANSWER_TIMEOUT_MS);
   }
 
   function stopRecording() {
@@ -426,6 +454,7 @@
 
   async function startRecording() {
     if (!activeDose || isRecording) return;
+    clearAnswerTimer();
     clearAudio();
     retryAction = null;
     hideAllButtons();
@@ -581,6 +610,12 @@
       await playBlob(confirmationBlob);
       confirmationBlob = null;
 
+      if (status === "unclear" && unclearRetries < MAX_UNCLEAR_RETRIES) {
+        unclearRetries += 1;
+        showSpeakPrompt();
+        return;
+      }
+
       // Show done (or retry if unclear), then return to waiting and resume polling.
       setState(status === "unclear" ? "retry" : "done");
       clearResumeTimer();
@@ -632,6 +667,9 @@
         return;
       }
       showStartView();
+      if (new URLSearchParams(window.location.search).get("auto") === "1") {
+        startListening();
+      }
     } catch (_) {
       showErrorState(() => bootstrap());
     }
@@ -673,11 +711,18 @@
     }
   });
 
-  startBtn.addEventListener("click", () => {
+  function startListening() {
     unlockAudio();
+    keepScreenOn();
     started = true;
     enterWaiting({ resumePoll: true });
     pollNext();
+  }
+
+  startBtn.addEventListener("click", startListening);
+
+  document.addEventListener("visibilitychange", () => {
+    if (started && document.visibilityState === "visible") keepScreenOn();
   });
 
   speakBtn.addEventListener("click", () => {

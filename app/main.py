@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -33,7 +33,6 @@ load_dotenv(ENV_PATH)
 
 DB_PATH = db.DEFAULT_DB_PATH
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MB
-SAMPLE_MEDICINE_NAME = "Demo"
 
 SESSION_COOKIE_NAME = "smriti_session"
 SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600  # 30 days
@@ -47,6 +46,10 @@ _reply_lock = threading.Lock()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_db(DB_PATH)
+    if os.getenv("SEED_DEMO", "").strip().lower() == "true":
+        if not db.list_medicines(active_only=False, db_path=DB_PATH):
+            db.add_medicine(name="BP tablet", time_hhmm="09:00", db_path=DB_PATH, now=_now())
+            db.add_medicine(name="Vitamin D", time_hhmm="20:00", db_path=DB_PATH, now=_now())
     yield
 
 
@@ -68,73 +71,12 @@ HELLO_HTML = """<!doctype html>
     <nav class="home-links" aria-label="Pages">
       <a href="/elder" class="nav-link">Elder Page</a>
       <a href="/family" class="nav-link">Family Dashboard</a>
-      <a href="/test" class="nav-link nav-link-secondary">Voice Loop Test</a>
     </nav>
   </main>
   <footer>A reminder aid only. Not medical advice.</footer>
 </body>
 </html>
 """
-
-TEST_HTML = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Smriti — Voice Loop Test</title>
-  <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-  <main class="container voice-test">
-    <header class="page-header">
-      <h1>Smriti</h1>
-      <p class="subtitle">Voice Loop Test</p>
-    </header>
-
-    <section class="control-group">
-      <label for="lang-select" class="field-label">Language</label>
-      <select id="lang-select" class="lang-select">
-        <option value="kn-IN" selected>Kannada (kn-IN)</option>
-        <option value="hi-IN">Hindi (hi-IN)</option>
-        <option value="te-IN">Telugu (te-IN)</option>
-      </select>
-    </section>
-
-    <section class="button-stack">
-      <button id="play-btn" type="button" class="big-btn btn-play">
-        Play Reminder
-      </button>
-      <button id="record-btn" type="button" class="big-btn btn-record">
-        Record
-      </button>
-    </section>
-
-    <p id="status" class="status" role="status" aria-live="polite">
-      Ready. Choose a language, then tap Play Reminder or Record.
-    </p>
-
-    <p id="timer" class="timer" hidden>0 / 10 s</p>
-
-    <div id="error-box" class="error-box" role="alert" hidden></div>
-
-    <section id="result-card" class="result-card" hidden>
-      <div class="result-row">
-        <span class="result-heading">Heard</span>
-        <p id="transcript-text" class="transcript-text">—</p>
-      </div>
-      <div class="result-row">
-        <span class="result-heading">Label</span>
-        <span id="label-badge" class="label-badge label-unclear">unclear</span>
-      </div>
-    </section>
-  </main>
-
-  <footer>A reminder aid only. Not medical advice.</footer>
-  <script src="/static/app.js"></script>
-</body>
-</html>
-"""
-
 
 class LoginRequest(BaseModel):
     pin: str
@@ -209,6 +151,15 @@ def require_auth(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Authentication required.")
 
 
+LOGIN_MAX_FAILURES = 10
+LOGIN_WINDOW_SECONDS = 15 * 60
+_login_failures: deque[float] = deque()
+
+
+def reset_login_failures() -> None:
+    _login_failures.clear()
+
+
 def reset_reply_rate_limit() -> None:
     with _reply_lock:
         _reply_timestamps.clear()
@@ -266,60 +217,6 @@ def family_page() -> FileResponse:
     return FileResponse(STATIC_DIR / "family.html", media_type="text/html")
 
 
-@app.get("/test", response_class=HTMLResponse)
-def test_page() -> str:
-    return TEST_HTML
-
-
-@app.get("/api/test/speak")
-def api_test_speak(lang: str = Query(DEFAULT_LANGUAGE)) -> Response:
-    try:
-        validate_language(lang)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-
-    text = format_reminder(lang, SAMPLE_MEDICINE_NAME)
-    try:
-        audio_bytes = sarvam.speak(text, lang)
-    except sarvam.SarvamError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-
-    return Response(content=audio_bytes, media_type="audio/wav")
-
-
-@app.post("/api/test/listen")
-async def api_test_listen(
-    file: UploadFile = File(...),
-    lang: str = Form(DEFAULT_LANGUAGE),
-) -> dict[str, str]:
-    try:
-        validate_language(lang)
-    except ValueError as exc:
-        await file.close()
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-
-    try:
-        audio_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
-    finally:
-        await file.close()
-
-    if len(audio_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Audio file exceeds the 2 MB limit.")
-    if not audio_bytes:
-        raise HTTPException(status_code=400, detail="Audio file is empty.")
-
-    filename = file.filename or "reply.webm"
-    content_type = file.content_type or "audio/webm"
-
-    try:
-        transcript = sarvam.transcribe(audio_bytes, filename, content_type, lang)
-    except sarvam.SarvamError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-
-    label = sarvam.classify(transcript)
-    return {"transcript": transcript, "label": label}
-
-
 # --- B5: Auth, Family Dashboard & Elder API ---
 
 
@@ -330,7 +227,14 @@ def api_login(body: LoginRequest) -> JSONResponse:
     if not app_pin or not app_secret:
         raise HTTPException(status_code=500, detail="Server authentication is not configured.")
 
+    now_ts = time.time()
+    while _login_failures and _login_failures[0] <= now_ts - LOGIN_WINDOW_SECONDS:
+        _login_failures.popleft()
+    if len(_login_failures) >= LOGIN_MAX_FAILURES:
+        raise HTTPException(status_code=429, detail="Too many wrong PINs. Try again later.")
+
     if not hmac.compare_digest(body.pin.encode("utf-8"), app_pin.encode("utf-8")):
+        _login_failures.append(now_ts)
         raise HTTPException(status_code=401, detail="Invalid PIN.")
 
     token = _create_session_token(app_secret)
