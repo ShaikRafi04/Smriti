@@ -17,6 +17,7 @@ class AlarmService : Service() {
     private var busy = false
     private var stopped = false
     private var played = false
+    private var turn = 0   // ignores a late check from an earlier medicine
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -37,6 +38,7 @@ class AlarmService : Service() {
     }
 
     private fun next() {
+        turn++
         handler.removeCallbacksAndMessages(null)
         player?.release()
         player = null
@@ -52,7 +54,8 @@ class AlarmService : Service() {
         busy = true
         val (id, attempt) = job
         Thread {
-            val skip = attempt > 0 && Sync.answered(id, attempt)
+            // Also checked on the first ring: a queued medicine may already be answered.
+            val skip = id != 0 && Sync.answered(id, attempt)
             handler.post {
                 if (stopped) return@post
                 if (skip) {
@@ -118,11 +121,25 @@ class AlarmService : Service() {
             setWakeMode(this@AlarmService, PowerManager.PARTIAL_WAKE_LOCK)
             setDataSource(this@AlarmService, uri)
             setOnCompletionListener {
-                if (times > 1) handler.postDelayed({ play(id, times - 1) }, 3000) else next()
+                if (times > 1) handler.postDelayed({ repeatUnlessAnswered(id, times - 1) }, 3000) else next()
             }
             prepare()
             start()
         }
+    }
+
+    private fun repeatUnlessAnswered(id: Int, times: Int) {
+        val mine = turn
+        Thread {
+            val done = id != 0 && Sync.answered(id, 0)
+            handler.post {
+                if (stopped || mine != turn) return@post
+                if (done) {
+                    Alarms.cancelRetries(this@AlarmService, id)
+                    next()
+                } else play(id, times)
+            }
+        }.start()
     }
 
     private fun finishQuietly() {

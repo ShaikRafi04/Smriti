@@ -21,7 +21,7 @@ object Sync {
         val error: String? = null,
     )
 
-    private fun fetch(path: String): FetchResult {
+    private fun fetch(path: String, timeoutMs: Int? = null): FetchResult {
         val url = BASE_URL + path
         val cm = CookieManager.getInstance()
         val cookie = cm.getCookie(url) ?: cm.getCookie(BASE_URL)
@@ -29,8 +29,8 @@ object Sync {
         var con: HttpURLConnection? = null
         return try {
             con = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
+                connectTimeout = timeoutMs ?: CONNECT_TIMEOUT_MS
+                readTimeout = timeoutMs ?: READ_TIMEOUT_MS
                 if (cookiePresent) setRequestProperty("Cookie", cookie)
             }
             val code = con.responseCode
@@ -78,7 +78,8 @@ object Sync {
 
     /** True only if the server clearly says today's latest dose is final (taken/not_taken/missed). */
     fun answered(id: Int, attempt: Int = -1): Boolean {
-        val res = fetch("/api/today")
+        // First ring: do not delay the reminder for a slow server.
+        val res = fetch("/api/today", if (attempt == 0) 4_000 else null)
         if (res.body == null) {
             val err = res.error?.let { " err=$it" } ?: ""
             Log.d(
