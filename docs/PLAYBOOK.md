@@ -143,6 +143,31 @@ Video (about 2 min): 0:00 the real problem; 0:20 family adds a medicine; 0:40 ph
 - [ ] Video link opens without sign-in
 - [ ] Final leaderboard update and product feedback form (+5)
 
+## Android app (Dec 28)
+Full design and code: docs/ANDROID.md. **Cutoff: if A1 does not speak on a locked phone by 12 noon, stop and keep the web app.**
+
+**Do this yourself first:** in Android Studio create New Project > Empty Views Activity, name `Smriti`, package `com.smriti.app`, Kotlin, API 26, saved in `Smriti\android`. Run it once on your phone. Do not let an AI create the project. Close Android Studio's Git prompts; commit from PowerShell.
+
+Use one AI tool at a time, a new chat per task, and commit after each.
+
+**A1: alarm test** (Antigravity)
+> Read AGENTS.md and docs/ANDROID.md sections 1, 6 to 11. The Android project already exists in android/. Copy the manifest and the four Kotlin files from the doc into it exactly, keeping the template's theme name if it differs. Create res/raw/test.wav as a 3-second beep using a small Python script. Add the temporary test line from section 11. Do not touch anything outside android/ and .gitignore. Run `gradlew.bat assembleDebug` inside android/, fix only build errors, and tell me how to run it on my phone.
+
+Test: swipe the app away, lock the phone, wait one minute. **Pass = it beeps three times.**
+
+**A0: server routes** (OpenCode, only after A1 passes)
+> Read AGENTS.md and docs/ANDROID.md section 4. Write tests first. Add the PIN-protected GET /api/schedule and GET /api/medicines/{id}/audio. /elder?auto=1 already works, so skip item 3. Do not change dose rules. Run pytest.
+
+Push, wait for Render to redeploy.
+
+**A2: connect the live app** (Antigravity)
+> Read docs/ANDROID.md sections 7 to 12. Set BASE_URL to https://smriti-luel.onrender.com, remove the temporary test line, build the debug APK and give me the section 12 test steps.
+
+**A3: fix and release** (Gemini for errors, one file at a time)
+> Here is the Logcat error and this one file. Fix only this error. [paste]
+
+Run the section 14 checklist, then section 15 for the APK.
+
 ## When stuck
 | Problem | Do |
 |---|---|

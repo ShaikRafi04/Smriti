@@ -8,3 +8,12 @@ __pycache__/
 *.wav
 .pytest_cache/
 sarvam-test/
+# Android
+!android/app/src/main/res/raw/test.wav
+android/local.properties
+android/**/build/
+android/.gradle/
+android/.idea/
+*.apk
+*.jks
+*.keystore

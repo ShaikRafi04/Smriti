@@ -4,7 +4,8 @@ Read this, docs/PRD.md (only the sections your task names) and docs/PROGRESS.md 
 
 ## Project
 Smriti: a Hindi, Telugu and Kannada voice medicine reminder for an elder, with a family dashboard.
-Python 3.11+, FastAPI, SQLite, plain HTML/CSS/JS. No frontend framework, no build step.
+Python 3.11+, FastAPI, SQLite, plain HTML/CSS/JS. No frontend framework, no build step for the web app.
+Exception: the optional Android app in android/ is Kotlin with Gradle (see docs/ANDROID.md).
 
 ## Rules
 1. One task per session. Change only the files the task lists.
