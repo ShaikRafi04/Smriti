@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import db, main, sarvam
 from app.doses import FINAL_STATES, MISSED, NOT_TAKEN, TAKEN
-from app.languages import get_spoken_line, get_ui_labels
+from app.languages import format_reminder, get_spoken_line, get_ui_labels
 from app.main import app
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -147,6 +147,8 @@ def test_login_fails_closed_when_env_missing(api_env, monkeypatch):
         ("GET", "/api/doses/1/audio"),
         ("GET", "/api/doses/1/confirmation-audio?status=taken"),
         ("POST", "/api/doses/1/reply"),
+        ("GET", "/api/schedule"),
+        ("GET", "/api/medicines/1/audio"),
     ],
 )
 def test_protected_routes_reject_missing_cookie(api_env, method, path):
@@ -165,6 +167,8 @@ def test_protected_routes_reject_missing_cookie(api_env, method, path):
         ("GET", "/api/doses/1/audio"),
         ("GET", "/api/doses/1/confirmation-audio?status=taken"),
         ("POST", "/api/doses/1/reply"),
+        ("GET", "/api/schedule"),
+        ("GET", "/api/medicines/1/audio"),
     ],
 )
 def test_protected_routes_reject_tampered_cookie(api_env, method, path):
@@ -707,3 +711,85 @@ def test_test_routes_are_gone(auth_client):
     assert client.get("/test").status_code == 404
     assert client.get("/api/test/speak").status_code == 404
     assert client.post("/api/test/listen").status_code == 404
+
+
+# --- A0: Android sync routes ---
+
+
+def test_schedule_returns_active_medicines_id_and_time(api_env, auth_client):
+    assert auth_client.get("/api/schedule").json() == {"medicines": []}
+
+    evening = auth_client.post(
+        "/api/medicines", json={"name": "Evening", "time_hhmm": "20:00"}
+    ).json()
+    morning = auth_client.post(
+        "/api/medicines",
+        json={"name": "Morning", "time_hhmm": "08:30", "note": "after food"},
+    ).json()
+    removed = auth_client.post(
+        "/api/medicines", json={"name": "Old", "time_hhmm": "12:00"}
+    ).json()
+    assert auth_client.delete(f"/api/medicines/{removed['id']}").status_code == 200
+
+    resp = auth_client.get("/api/schedule")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "medicines": [
+            {"id": morning["id"], "time": "08:30"},
+            {"id": evening["id"], "time": "20:00"},
+        ]
+    }
+    # Listing the schedule must not create doses or advance dose rules.
+    assert db.get_today_doses(now=api_env["now"], db_path=api_env["db_path"]) == []
+
+
+@pytest.mark.parametrize("lang", ["hi-IN", "te-IN", "kn-IN"])
+def test_medicine_audio_returns_reminder_wav_in_saved_language(
+    api_env, auth_client, monkeypatch, lang
+):
+    fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    speak_mock = MagicMock(return_value=fake_wav)
+    monkeypatch.setattr(main.sarvam, "speak", speak_mock)
+
+    auth_client.put("/api/settings", json={"language": lang})
+    med = auth_client.post(
+        "/api/medicines",
+        json={"name": "BP tablet", "time_hhmm": "09:00", "note": "after food"},
+    ).json()
+
+    resp = auth_client.get(f"/api/medicines/{med['id']}/audio")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("audio/wav")
+    assert resp.content == fake_wav
+    speak_mock.assert_called_once_with(
+        format_reminder(lang, "BP tablet", "after food"), lang
+    )
+    # Fetching reminder audio must not create or change doses.
+    assert db.get_today_doses(now=api_env["now"], db_path=api_env["db_path"]) == []
+
+
+def test_medicine_audio_404_for_missing_or_removed(auth_client, monkeypatch):
+    speak_mock = MagicMock()
+    monkeypatch.setattr(main.sarvam, "speak", speak_mock)
+
+    assert auth_client.get("/api/medicines/9999/audio").status_code == 404
+
+    med = auth_client.post(
+        "/api/medicines", json={"name": "BP", "time_hhmm": "09:00"}
+    ).json()
+    assert auth_client.delete(f"/api/medicines/{med['id']}").status_code == 200
+    assert auth_client.get(f"/api/medicines/{med['id']}/audio").status_code == 404
+    speak_mock.assert_not_called()
+
+
+def test_medicine_audio_returns_502_on_sarvam_error(auth_client, monkeypatch):
+    monkeypatch.setattr(
+        main.sarvam, "speak", MagicMock(side_effect=sarvam.SarvamError("TTS down"))
+    )
+    med = auth_client.post(
+        "/api/medicines", json={"name": "BP", "time_hhmm": "09:00"}
+    ).json()
+
+    resp = auth_client.get(f"/api/medicines/{med['id']}/audio")
+    assert resp.status_code == 502
+    assert "TTS down" in resp.json()["detail"]

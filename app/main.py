@@ -295,6 +295,32 @@ def api_delete_medicine(medicine_id: int) -> dict[str, Any]:
     return {"ok": True, "id": medicine_id}
 
 
+@app.get("/api/schedule", dependencies=[Depends(require_auth)])
+def api_schedule() -> dict[str, list[dict[str, Any]]]:
+    medicines = db.list_medicines(active_only=True, db_path=DB_PATH)
+    return {
+        "medicines": [
+            {"id": medicine["id"], "time": medicine["time_hhmm"]}
+            for medicine in medicines
+        ]
+    }
+
+
+@app.get("/api/medicines/{medicine_id}/audio", dependencies=[Depends(require_auth)])
+def api_medicine_audio(medicine_id: int) -> Response:
+    medicine = db.get_medicine(medicine_id, db_path=DB_PATH)
+    if medicine is None or not medicine["active"]:
+        raise HTTPException(status_code=404, detail="Medicine not found.")
+
+    lang = db.get_settings(db_path=DB_PATH)["language"]
+    text = format_reminder(lang, medicine["name"], medicine["note"])
+    try:
+        audio_bytes = sarvam.speak(text, lang)
+    except sarvam.SarvamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return Response(content=audio_bytes, media_type="audio/wav")
+
+
 @app.get("/api/today", dependencies=[Depends(require_auth)])
 def api_today() -> dict[str, list[dict[str, Any]]]:
     now = _now()
