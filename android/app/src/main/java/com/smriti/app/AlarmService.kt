@@ -12,8 +12,11 @@ import android.util.Log
 
 class AlarmService : Service() {
     private var player: MediaPlayer? = null
-    private var run = 0
     private val handler = Handler(Looper.getMainLooper())
+    private val queue = ArrayDeque<Pair<Int, Int>>()   // (medicine id, attempt)
+    private var busy = false
+    private var stopped = false
+    private var played = false
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -21,33 +24,47 @@ class AlarmService : Service() {
         showNotification()
         val id = i?.getIntExtra("id", 0) ?: 0
         val attempt = i?.getIntExtra("attempt", 0) ?: 0
-        val mine = ++run
-        Thread {
-            val skip = if (attempt > 0) {
-                Sync.answered(id, attempt)
-            } else {
-                Log.d("smriti", "id=$id attempt=$attempt http=skipped cookie=n/a status=n/a skip=false")
-                false
+        // Book the next repeat now, so it survives if this sound is stopped early.
+        if (attempt < 2) Alarms.set(
+            this,
+            System.currentTimeMillis() + 5 * 60_000,
+            Alarms.pending(this, id * 10 + attempt + 1, id, attempt + 1),
+        )
+        // Two medicines can be due at the same minute: play them one after another.
+        queue.addLast(id to attempt)
+        if (!busy) next()
+        return START_NOT_STICKY
+    }
+
+    private fun next() {
+        handler.removeCallbacksAndMessages(null)
+        player?.release()
+        player = null
+        val job = queue.removeFirstOrNull()
+        if (job == null) {
+            busy = false
+            if (played) finishQuietly() else {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
+            return
+        }
+        busy = true
+        val (id, attempt) = job
+        Thread {
+            val skip = attempt > 0 && Sync.answered(id, attempt)
             handler.post {
-                if (mine != run) return@post
+                if (stopped) return@post
                 if (skip) {
                     Alarms.cancelRetries(this@AlarmService, id)
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    getSystemService(NotificationManager::class.java).cancel(1)
-                    stopSelf()
+                    next()
                 } else {
-                    // up to 2 repeats, 5 minutes apart, only when not answered
-                    if (attempt < 2) Alarms.set(
-                        this@AlarmService,
-                        System.currentTimeMillis() + 5 * 60_000,
-                        Alarms.pending(this@AlarmService, id * 10 + attempt + 1, id, attempt + 1),
-                    )
+                    played = true
+                    handler.postDelayed({ next() }, 45_000)   // safety stop
                     play(id, 3)
                 }
             }
         }.start()
-        return START_NOT_STICKY
     }
 
     private fun showNotification() {
@@ -72,13 +89,28 @@ class AlarmService : Service() {
     }
 
     private fun play(id: Int, times: Int) {
-        player?.release()
         val saved = Sync.audioFile(this, id)
         val uri = when {
             saved.exists() -> Uri.fromFile(saved)
             id == 0 -> Uri.parse("android.resource://$packageName/${R.raw.test}")
             else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
         }
+        try {
+            start(uri, id, times)
+        } catch (e: Exception) {
+            // A damaged file must not silence the reminder.
+            Log.d("smriti", "play failed: ${e.javaClass.simpleName}")
+            saved.delete()
+            try {
+                start(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), id, 1)
+            } catch (_: Exception) {
+                next()
+            }
+        }
+    }
+
+    private fun start(uri: Uri, id: Int, times: Int) {
+        player?.release()
         player = MediaPlayer().apply {
             setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
@@ -86,13 +118,11 @@ class AlarmService : Service() {
             setWakeMode(this@AlarmService, PowerManager.PARTIAL_WAKE_LOCK)
             setDataSource(this@AlarmService, uri)
             setOnCompletionListener {
-                if (times > 1) handler.postDelayed({ play(id, times - 1) }, 3000) else finishQuietly()
+                if (times > 1) handler.postDelayed({ play(id, times - 1) }, 3000) else next()
             }
             prepare()
             start()
         }
-        // safety stop, e.g. for a looping ringtone
-        handler.postDelayed({ finishQuietly() }, 45_000)
     }
 
     private fun finishQuietly() {
@@ -102,7 +132,7 @@ class AlarmService : Service() {
     }
 
     override fun onDestroy() {
-        run++
+        stopped = true
         handler.removeCallbacksAndMessages(null)
         player?.release()
         player = null

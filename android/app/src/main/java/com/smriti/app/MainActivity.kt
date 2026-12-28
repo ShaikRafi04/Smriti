@@ -13,7 +13,6 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
         web = WebView(this)
         setContentView(web)
         web.settings.javaScriptEnabled = true
@@ -66,7 +65,10 @@ class MainActivity : Activity() {
 
     /** Opened from the alarm: stop the alarm sound before the page speaks. */
     private fun handle(i: Intent) {
-        if (i.getBooleanExtra("alarm", false)) stopService(Intent(this, AlarmService::class.java))
+        val fromAlarm = i.getBooleanExtra("alarm", false)
+        // Show over the lock screen only when answering a reminder.
+        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(fromAlarm); setTurnScreenOn(fromAlarm) }
+        if (fromAlarm) stopService(Intent(this, AlarmService::class.java))
     }
 
     private fun sync() {

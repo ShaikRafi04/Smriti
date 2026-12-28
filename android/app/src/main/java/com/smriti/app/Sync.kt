@@ -53,7 +53,17 @@ object Sync {
     fun audioFile(c: Context, id: Int) = File(c.filesDir, "med_$id.wav")
 
     /** Offline or logged out: keeps the old alarms and audio. */
+    @Synchronized
     fun run(c: Context) {
+        // A bad reply or full storage must not crash the app.
+        try {
+            update(c)
+        } catch (e: Exception) {
+            Log.d(TAG, "sync failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun update(c: Context) {
         val body = get("/api/schedule") ?: return
         val meds = JSONObject(String(body, Charsets.UTF_8)).getJSONArray("medicines")
         for (i in 0 until meds.length()) {
