@@ -57,6 +57,15 @@ object Alarms {
         }
     }
 
+    fun cancelRetries(c: Context, id: Int) {
+        val am = c.getSystemService(AlarmManager::class.java)
+        for (a in 1..2) {
+            val op = pending(c, id * 10 + a, id, a)
+            am.cancel(op)
+            op.cancel()
+        }
+    }
+
     fun restore(c: Context) {
         apply(c, JSONArray(prefs(c).getString("meds", "[]")))
         scheduleSync(c)
@@ -82,9 +91,6 @@ class AlarmReceiver : BroadcastReceiver() {
         val attempt = i.getIntExtra("attempt", 0)
         c.startForegroundService(Intent(c, AlarmService::class.java)
             .putExtra("id", id).putExtra("attempt", attempt))
-        // up to 2 repeats, 5 minutes apart
-        if (attempt < 2) Alarms.set(c, System.currentTimeMillis() + 5 * 60_000,
-            Alarms.pending(c, id * 10 + attempt + 1, id, attempt + 1))
         if (attempt == 0) Alarms.restore(c)   // sets tomorrow's alarm
     }
 }

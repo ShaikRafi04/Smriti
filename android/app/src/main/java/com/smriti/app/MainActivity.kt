@@ -54,12 +54,23 @@ class MainActivity : Activity() {
         sync()
     }
 
+    override fun onPause() {
+        CookieManager.getInstance().flush()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        CookieManager.getInstance().flush()
+        super.onStop()
+    }
+
     /** Opened from the alarm: stop the alarm sound before the page speaks. */
     private fun handle(i: Intent) {
         if (i.getBooleanExtra("alarm", false)) stopService(Intent(this, AlarmService::class.java))
     }
 
     private fun sync() {
+        CookieManager.getInstance().flush()
         val app = applicationContext
         Thread { Sync.run(app) }.start()
     }

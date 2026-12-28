@@ -8,6 +8,7 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.*
+import android.util.Log
 
 class AlarmService : Service() {
     private var player: MediaPlayer? = null
@@ -22,10 +23,28 @@ class AlarmService : Service() {
         val attempt = i?.getIntExtra("attempt", 0) ?: 0
         val mine = ++run
         Thread {
-            val skip = attempt > 0 && Sync.answered(id)
+            val skip = if (attempt > 0) {
+                Sync.answered(id, attempt)
+            } else {
+                Log.d("smriti", "id=$id attempt=$attempt http=skipped cookie=n/a status=n/a skip=false")
+                false
+            }
             handler.post {
                 if (mine != run) return@post
-                if (skip) stopSelf() else play(id, 3)
+                if (skip) {
+                    Alarms.cancelRetries(this@AlarmService, id)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    getSystemService(NotificationManager::class.java).cancel(1)
+                    stopSelf()
+                } else {
+                    // up to 2 repeats, 5 minutes apart, only when not answered
+                    if (attempt < 2) Alarms.set(
+                        this@AlarmService,
+                        System.currentTimeMillis() + 5 * 60_000,
+                        Alarms.pending(this@AlarmService, id * 10 + attempt + 1, id, attempt + 1),
+                    )
+                    play(id, 3)
+                }
             }
         }.start()
         return START_NOT_STICKY
