@@ -9,7 +9,7 @@ import org.json.JSONArray
 import java.util.Calendar
 import java.util.TimeZone
 
-const val BASE_URL = "https://YOUR-LIVE-LINK"   // no slash at the end
+const val BASE_URL = "https://smriti-luel.onrender.com"   // no slash at the end
 const val SYNC = "sync"
 
 object Alarms {

@@ -41,7 +41,6 @@ class MainActivity : Activity() {
         handle(intent)
         web.loadUrl("$BASE_URL/elder?auto=1")
         Alarms.scheduleSync(this)
-        Alarms.set(this, System.currentTimeMillis() + 60_000, Alarms.pending(this, 999, 0, 2))
     }
 
     override fun onNewIntent(i: Intent) {
