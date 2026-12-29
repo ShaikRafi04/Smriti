@@ -17,3 +17,6 @@ android/.idea/
 *.apk
 *.jks
 *.keystore
+
+.gradle/
+.idea/
