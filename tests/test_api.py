@@ -11,7 +11,8 @@ from app.languages import format_reminder, get_spoken_line, get_ui_labels
 from app.main import app
 
 IST = ZoneInfo("Asia/Kolkata")
-TEST_PIN = "1234"
+TEST_EMAIL = "family@example.com"
+TEST_PASSWORD = "correct-horse-123"
 TEST_SECRET = "test-secret-key-for-hmac"
 
 
@@ -50,20 +51,32 @@ def test_family_page_serves_family_html():
     assert "Not medical advice" in response.text
 
 
-# --- B5: PIN Auth, Family & Elder API Routes, and Credit Guard ---
+def test_login_page_serves_login_html():
+    client = TestClient(app)
+    response = client.get("/login")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "Not medical advice" in response.text
+    assert "/static/login.js" in response.text
+    assert 'id="auth-email"' in response.text
+    assert 'id="auth-password"' in response.text
+
+
+# --- Accounts, Family & Elder API Routes, and Credit Guard ---
 
 
 @pytest.fixture
 def api_env(tmp_path, monkeypatch):
-    """Isolated temp SQLite DB, test PIN/secret, fixed IST clock, and reset rate limit."""
+    """Isolated temp SQLite DB, test secret, fixed IST clock, and reset limits."""
     db_path = tmp_path / "test_smriti.db"
     db.init_db(db_path)
 
     fixed_now = datetime(2026, 12, 26, 9, 0, tzinfo=IST)
     monkeypatch.setattr(main, "DB_PATH", db_path)
     monkeypatch.setattr(main, "_now", lambda: fixed_now)
-    monkeypatch.setenv("APP_PIN", TEST_PIN)
+    monkeypatch.delenv("APP_PIN", raising=False)
     monkeypatch.setenv("APP_SECRET", TEST_SECRET)
+    main.reset_login_failures()
     main.reset_reply_rate_limit()
 
     def set_now(new_now: datetime) -> None:
@@ -75,19 +88,98 @@ def api_env(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def auth_client(api_env):
+def registered_user(api_env):
+    user = db.create_user(
+        TEST_EMAIL,
+        main._hash_password(TEST_PASSWORD),
+        db_path=api_env["db_path"],
+        now=api_env["now"],
+    )
+    api_env["user_id"] = user["id"]
+    api_env["user_email"] = user["email"]
+    return user
+
+
+@pytest.fixture
+def auth_client(api_env, registered_user):
     client = TestClient(app)
-    resp = client.post("/api/login", json={"pin": TEST_PIN})
+    resp = client.post(
+        "/api/login",
+        json={"email": TEST_EMAIL, "password": TEST_PASSWORD},
+    )
     assert resp.status_code == 200
     return client
 
 
-def test_login_sets_httponly_samesite_cookie(api_env, monkeypatch):
+def test_signup_creates_account_and_logs_in(api_env):
+    client = TestClient(app)
+    resp = client.post(
+        "/api/signup",
+        json={"email": "  New.User@Example.COM ", "password": "a-good-password"},
+    )
+    assert resp.status_code == 201
+    assert resp.json()["ok"] is True
+    assert resp.json()["user"]["email"] == "new.user@example.com"
+    assert "password" not in resp.json()["user"]
+    assert "password_hash" not in resp.json()["user"]
+    assert "httponly" in resp.headers.get("set-cookie", "").lower()
+    assert "samesite=lax" in resp.headers.get("set-cookie", "").lower()
+    assert main.SESSION_COOKIE_NAME in client.cookies
+
+    me = client.get("/api/me")
+    assert me.status_code == 200
+    assert me.json()["email"] == "new.user@example.com"
+    assert client.get("/api/settings").json() == {"language": "kn-IN", "elder_phone": ""}
+
+    stored = db.get_user_by_email("new.user@example.com", db_path=api_env["db_path"])
+    assert stored["password_hash"] != "a-good-password"
+    assert stored["password_hash"].startswith("pbkdf2_sha256$")
+    assert "a-good-password" not in stored["password_hash"]
+
+
+def test_signup_rejects_duplicate_email_case_insensitively(api_env):
+    client = TestClient(app)
+    first = client.post(
+        "/api/signup",
+        json={"email": "person@example.com", "password": "first-password"},
+    )
+    assert first.status_code == 201
+
+    second_client = TestClient(app)
+    duplicate = second_client.post(
+        "/api/signup",
+        json={"email": "PERSON@Example.com", "password": "second-password"},
+    )
+    assert duplicate.status_code == 409
+    assert main.SESSION_COOKIE_NAME not in second_client.cookies
+
+
+@pytest.mark.parametrize(
+    "email,password",
+    [
+        ("", "valid-password"),
+        ("not-an-email", "valid-password"),
+        ("a@b", "valid-password"),
+        ("user@example.com", "short"),
+        ("user@example.com", "x" * 129),
+    ],
+)
+def test_signup_validates_email_and_password(api_env, email, password):
+    client = TestClient(app)
+    resp = client.post("/api/signup", json={"email": email, "password": password})
+    assert resp.status_code == 400
+    assert main.SESSION_COOKIE_NAME not in client.cookies
+
+
+def test_login_sets_httponly_samesite_cookie(api_env, registered_user, monkeypatch):
     monkeypatch.delenv("COOKIE_SECURE", raising=False)
     client = TestClient(app)
-    resp = client.post("/api/login", json={"pin": TEST_PIN})
+    resp = client.post(
+        "/api/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD}
+    )
 
     assert resp.status_code == 200
+    assert resp.json()["user"]["email"] == TEST_EMAIL
     set_cookie = resp.headers.get("set-cookie", "")
     assert "httponly" in set_cookie.lower()
     assert "samesite=lax" in set_cookie.lower()
@@ -95,47 +187,83 @@ def test_login_sets_httponly_samesite_cookie(api_env, monkeypatch):
     assert main.SESSION_COOKIE_NAME in client.cookies
 
 
-def test_login_cookie_secure_flag_respects_env(api_env, monkeypatch):
+def test_login_cookie_secure_flag_respects_env(api_env, registered_user, monkeypatch):
     client = TestClient(app)
 
     monkeypatch.setenv("COOKIE_SECURE", "false")
-    resp_false = client.post("/api/login", json={"pin": TEST_PIN})
+    resp_false = client.post(
+        "/api/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD}
+    )
     assert resp_false.status_code == 200
     assert "secure" not in resp_false.headers.get("set-cookie", "").lower()
 
     monkeypatch.setenv("COOKIE_SECURE", "true")
-    resp_true = client.post("/api/login", json={"pin": TEST_PIN})
+    resp_true = client.post(
+        "/api/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD}
+    )
     assert resp_true.status_code == 200
     assert "secure" in resp_true.headers.get("set-cookie", "").lower()
 
     monkeypatch.setenv("COOKIE_SECURE", " true ")
-    resp_ws = client.post("/api/login", json={"pin": TEST_PIN})
+    resp_ws = client.post(
+        "/api/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD}
+    )
     assert resp_ws.status_code == 200
     assert "secure" in resp_ws.headers.get("set-cookie", "").lower()
 
 
-def test_login_wrong_pin_returns_401(api_env):
+def test_login_wrong_password_and_unknown_email_return_401(api_env, registered_user):
     client = TestClient(app)
-    resp = client.post("/api/login", json={"pin": "9999"})
+    wrong = client.post(
+        "/api/login", json={"email": TEST_EMAIL, "password": "wrong-password"}
+    )
+    assert wrong.status_code == 401
+    assert main.SESSION_COOKIE_NAME not in client.cookies
 
-    assert resp.status_code == 401
+    unknown = client.post(
+        "/api/login", json={"email": "nobody@example.com", "password": TEST_PASSWORD}
+    )
+    assert unknown.status_code == 401
     assert main.SESSION_COOKIE_NAME not in client.cookies
 
 
-def test_login_fails_closed_when_env_missing(api_env, monkeypatch):
-    monkeypatch.delenv("APP_PIN", raising=False)
+def test_old_pin_login_is_rejected(api_env, registered_user):
+    client = TestClient(app)
+    resp = client.post("/api/login", json={"pin": "1234"})
+    assert resp.status_code == 422
+    assert main.SESSION_COOKIE_NAME not in client.cookies
+
+
+def test_logout_clears_session_cookie(auth_client):
+    assert auth_client.get("/api/me").status_code == 200
+    logout = auth_client.post("/api/logout")
+    assert logout.status_code == 200
+    assert logout.json() == {"ok": True}
+    assert auth_client.get("/api/settings").status_code == 401
+    assert auth_client.get("/api/me").status_code == 401
+
+
+def test_auth_fails_closed_when_secret_missing(api_env, registered_user, monkeypatch):
     monkeypatch.delenv("APP_SECRET", raising=False)
 
     client = TestClient(app)
-    resp = client.post("/api/login", json={"pin": ""})
+    signup = client.post(
+        "/api/signup", json={"email": "new@example.com", "password": "good-password"}
+    )
+    assert signup.status_code == 500
+    assert main.SESSION_COOKIE_NAME not in client.cookies
 
-    assert resp.status_code in (401, 500, 503)
+    login = client.post(
+        "/api/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD}
+    )
+    assert login.status_code == 500
     assert main.SESSION_COOKIE_NAME not in client.cookies
 
 
 @pytest.mark.parametrize(
     "method,path",
     [
+        ("GET", "/api/me"),
         ("GET", "/api/settings"),
         ("PUT", "/api/settings"),
         ("GET", "/api/medicines"),
@@ -160,6 +288,7 @@ def test_protected_routes_reject_missing_cookie(api_env, method, path):
 @pytest.mark.parametrize(
     "method,path",
     [
+        ("GET", "/api/me"),
         ("GET", "/api/settings"),
         ("GET", "/api/medicines"),
         ("GET", "/api/today"),
@@ -171,9 +300,11 @@ def test_protected_routes_reject_missing_cookie(api_env, method, path):
         ("GET", "/api/medicines/1/audio"),
     ],
 )
-def test_protected_routes_reject_tampered_cookie(api_env, method, path):
+def test_protected_routes_reject_tampered_cookie(api_env, registered_user, method, path):
     client = TestClient(app)
-    login = client.post("/api/login", json={"pin": TEST_PIN})
+    login = client.post(
+        "/api/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD}
+    )
     assert login.status_code == 200
     good_cookie = client.cookies[main.SESSION_COOKIE_NAME]
     tampered = good_cookie[:-1] + ("0" if good_cookie[-1] != "0" else "1")
@@ -181,6 +312,16 @@ def test_protected_routes_reject_tampered_cookie(api_env, method, path):
 
     resp = client.request(method, path)
     assert resp.status_code == 401
+
+
+def test_old_v1_pin_session_cookie_is_rejected(api_env, registered_user):
+    import time
+
+    client = TestClient(app)
+    payload = f"v1-{int(time.time())}"
+    token = f"{payload}.{main._sign_payload(payload, TEST_SECRET)}"
+    client.cookies.set(main.SESSION_COOKIE_NAME, token)
+    assert client.get("/api/settings").status_code == 401
 
 
 def test_settings_get_and_put(auth_client):
@@ -304,7 +445,7 @@ def test_next_marks_dose_prompted_and_waits_between_prompts(api_env, auth_client
     audio1 = auth_client.get(f"/api/doses/{dose['id']}/audio")
     assert audio1.status_code == 200
     next_prompt = api_env["now"] + timedelta(minutes=5)
-    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    stored = db.get_dose(api_env["user_id"], dose["id"], db_path=api_env["db_path"])
     assert stored["attempts"] == 1
     assert stored["status"] == "reminding"
     assert stored["next_prompt_at"] == next_prompt
@@ -316,7 +457,7 @@ def test_next_marks_dose_prompted_and_waits_between_prompts(api_env, auth_client
     second = auth_client.get("/api/next").json()["dose"]
     assert second["attempts"] == 1
     assert auth_client.get(f"/api/doses/{second['id']}/audio").status_code == 200
-    stored2 = db.get_dose(second["id"], db_path=api_env["db_path"])
+    stored2 = db.get_dose(api_env["user_id"], second["id"], db_path=api_env["db_path"])
     assert stored2["attempts"] == 2
     assert stored2["next_prompt_at"] == datetime(2026, 12, 26, 9, 10, tzinfo=IST)
 
@@ -324,7 +465,7 @@ def test_next_marks_dose_prompted_and_waits_between_prompts(api_env, auth_client
     third = auth_client.get("/api/next").json()["dose"]
     assert third["attempts"] == 2
     assert auth_client.get(f"/api/doses/{third['id']}/audio").status_code == 200
-    stored3 = db.get_dose(third["id"], db_path=api_env["db_path"])
+    stored3 = db.get_dose(api_env["user_id"], third["id"], db_path=api_env["db_path"])
     assert stored3["attempts"] == 3
     assert stored3["next_prompt_at"] is None
 
@@ -354,9 +495,9 @@ def test_delete_medicine_removes_non_final_doses_but_keeps_final(api_env, auth_c
     open_id = open_doses[0]["id"]
 
     final = auth_client.post(f"/api/demo/{med['id']}").json()
-    stored = db.get_dose(final["id"], db_path=api_env["db_path"])
+    stored = db.get_dose(api_env["user_id"], final["id"], db_path=api_env["db_path"])
     stored["status"] = TAKEN
-    db.save_dose(stored, db_path=api_env["db_path"])
+    db.save_dose(api_env["user_id"], stored, db_path=api_env["db_path"])
 
     assert auth_client.delete(f"/api/medicines/{med['id']}").status_code == 200
 
@@ -445,7 +586,7 @@ def test_dose_audio_returns_502_on_sarvam_error(api_env, auth_client, monkeypatc
     assert resp.status_code == 502
     assert "TTS down" in resp.json()["detail"]
     # Failed TTS must not burn an attempt.
-    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    stored = db.get_dose(api_env["user_id"], dose["id"], db_path=api_env["db_path"])
     assert stored["attempts"] == 0
     assert stored["next_prompt_at"] is None
 
@@ -456,18 +597,18 @@ def test_dose_audio_rejects_final_or_exhausted_dose_with_409(api_env, auth_clien
 
     med = auth_client.post("/api/medicines", json={"name": "BP", "time_hhmm": "09:00"}).json()
     dose = auth_client.post(f"/api/demo/{med['id']}").json()
-    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    stored = db.get_dose(api_env["user_id"], dose["id"], db_path=api_env["db_path"])
     stored["status"] = TAKEN
-    db.save_dose(stored, db_path=api_env["db_path"])
+    db.save_dose(api_env["user_id"], stored, db_path=api_env["db_path"])
 
     assert auth_client.get(f"/api/doses/{dose['id']}/audio").status_code == 409
     speak_mock.assert_not_called()
 
     med2 = auth_client.post("/api/medicines", json={"name": "Sugar", "time_hhmm": "09:00"}).json()
     dose2 = auth_client.post(f"/api/demo/{med2['id']}").json()
-    stored2 = db.get_dose(dose2["id"], db_path=api_env["db_path"])
+    stored2 = db.get_dose(api_env["user_id"], dose2["id"], db_path=api_env["db_path"])
     stored2["attempts"] = 3
-    db.save_dose(stored2, db_path=api_env["db_path"])
+    db.save_dose(api_env["user_id"], stored2, db_path=api_env["db_path"])
 
     assert auth_client.get(f"/api/doses/{dose2['id']}/audio").status_code == 409
     speak_mock.assert_not_called()
@@ -484,7 +625,7 @@ def test_dose_audio_increments_attempts_and_sets_next_prompt_at(api_env, auth_cl
 
     resp = auth_client.get(f"/api/doses/{dose['id']}/audio")
     assert resp.status_code == 200
-    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    stored = db.get_dose(api_env["user_id"], dose["id"], db_path=api_env["db_path"])
     assert stored["status"] == "reminding"
     assert stored["attempts"] == 1
     assert stored["next_prompt_at"] == api_env["now"] + timedelta(minutes=5)
@@ -584,7 +725,7 @@ def test_dose_reply_happy_path(api_env, auth_client, monkeypatch, lang, transcri
     transcribe_mock.assert_called_once_with(fake_audio, "reply.webm", "audio/webm", lang)
     classify_mock.assert_called_once_with(transcript)
 
-    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    stored = db.get_dose(api_env["user_id"], dose["id"], db_path=api_env["db_path"])
     assert stored["status"] == label
     assert stored["heard_text"] == transcript
 
@@ -633,9 +774,9 @@ def test_dose_reply_rejects_final_dose_with_409(api_env, auth_client, monkeypatc
 
     med = auth_client.post("/api/medicines", json={"name": "TestMed", "time_hhmm": "09:00"}).json()
     dose = auth_client.post(f"/api/demo/{med['id']}").json()
-    stored = db.get_dose(dose["id"], db_path=api_env["db_path"])
+    stored = db.get_dose(api_env["user_id"], dose["id"], db_path=api_env["db_path"])
     stored["status"] = final_status
-    db.save_dose(stored, db_path=api_env["db_path"])
+    db.save_dose(api_env["user_id"], stored, db_path=api_env["db_path"])
 
     resp = auth_client.post(
         f"/api/doses/{dose['id']}/reply",
@@ -658,7 +799,7 @@ def test_dose_reply_overdue_becomes_missed_and_returns_409(api_env, auth_client,
         files={"file": ("reply.webm", b"abc", "audio/webm")},
     )
     assert resp.status_code == 409
-    assert db.get_dose(dose["id"], db_path=api_env["db_path"])["status"] == MISSED
+    assert db.get_dose(api_env["user_id"], dose["id"], db_path=api_env["db_path"])["status"] == MISSED
     transcribe_mock.assert_not_called()
 
 
@@ -713,6 +854,111 @@ def test_test_routes_are_gone(auth_client):
     assert client.post("/api/test/listen").status_code == 404
 
 
+# --- Accounts: per-account data isolation ---
+
+
+def test_accounts_are_isolated_in_api(api_env, auth_client, monkeypatch):
+    fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    speak_mock = MagicMock(return_value=fake_wav)
+    monkeypatch.setattr(main.sarvam, "speak", speak_mock)
+    monkeypatch.setattr(main.sarvam, "transcribe", MagicMock())
+    monkeypatch.setattr(main.sarvam, "classify", MagicMock())
+
+    # Account A configures settings and creates a medicine and a demo dose.
+    assert auth_client.put(
+        "/api/settings", json={"language": "hi-IN", "elder_phone": "1111111111"}
+    ).status_code == 200
+    med_a = auth_client.post(
+        "/api/medicines",
+        json={"name": "A medicine", "time_hhmm": "09:00", "note": "A note"},
+    ).json()
+    dose_a = auth_client.post(f"/api/demo/{med_a['id']}").json()
+    assert auth_client.get(f"/api/doses/{dose_a['id']}/audio").status_code == 200
+
+    # Account B signs up on a separate client and starts with empty data.
+    client_b = TestClient(app)
+    signup_b = client_b.post(
+        "/api/signup",
+        json={"email": "second@example.com", "password": "second-password"},
+    )
+    assert signup_b.status_code == 201
+    user_b_id = signup_b.json()["user"]["id"]
+    assert user_b_id != api_env["user_id"]
+
+    assert client_b.get("/api/settings").json() == {
+        "language": "kn-IN",
+        "elder_phone": "",
+    }
+    assert client_b.get("/api/medicines").json() == {"medicines": []}
+    assert client_b.get("/api/schedule").json() == {"medicines": []}
+    assert client_b.get("/api/today").json() == {"doses": []}
+    assert client_b.get("/api/next").json() == {"dose": None}
+
+    # B cannot read, delete or trigger A's medicine or dose.
+    assert client_b.get(f"/api/medicines/{med_a['id']}/audio").status_code == 404
+    assert client_b.post(f"/api/demo/{med_a['id']}").status_code == 404
+    assert client_b.delete(f"/api/medicines/{med_a['id']}").status_code == 404
+    assert client_b.get(f"/api/doses/{dose_a['id']}/audio").status_code == 404
+    assert (
+        client_b.get(
+            f"/api/doses/{dose_a['id']}/confirmation-audio",
+            params={"status": "taken"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client_b.post(
+            f"/api/doses/{dose_a['id']}/reply",
+            files={"file": ("reply.webm", b"audio", "audio/webm")},
+        ).status_code
+        == 404
+    )
+
+    # B can create its own medicine and settings without touching A.
+    assert client_b.put("/api/settings", json={"language": "te-IN"}).status_code == 200
+    med_b = client_b.post(
+        "/api/medicines",
+        json={"name": "B medicine", "time_hhmm": "10:00", "note": "B note"},
+    )
+    assert med_b.status_code == 201
+    assert [m["name"] for m in client_b.get("/api/medicines").json()["medicines"]] == [
+        "B medicine"
+    ]
+
+    # A's data is unchanged.
+    assert auth_client.get("/api/settings").json() == {
+        "language": "hi-IN",
+        "elder_phone": "1111111111",
+    }
+    assert [m["name"] for m in auth_client.get("/api/medicines").json()["medicines"]] == [
+        "A medicine"
+    ]
+    assert (
+        auth_client.get(f"/api/medicines/{med_a['id']}/audio").status_code == 200
+    )
+    assert (
+        auth_client.get(f"/api/doses/{dose_a['id']}/confirmation-audio", params={"status": "taken"}).status_code
+        == 200
+    )
+
+
+def test_account_a_dose_is_not_visible_to_account_b_next(api_env, auth_client, monkeypatch):
+    monkeypatch.setattr(main.sarvam, "speak", MagicMock(return_value=b"wav"))
+    med_a = auth_client.post(
+        "/api/medicines", json={"name": "Only A", "time_hhmm": "09:00"}
+    ).json()
+    auth_client.post(f"/api/demo/{med_a['id']}")
+
+    client_b = TestClient(app)
+    client_b.post(
+        "/api/signup",
+        json={"email": "third@example.com", "password": "third-password"},
+    )
+    assert client_b.get("/api/next").json() == {"dose": None}
+    assert client_b.get("/api/today").json() == {"doses": []}
+    assert auth_client.get("/api/next").json()["dose"]["medicine_name"] == "Only A"
+
+
 # --- A0: Android sync routes ---
 
 
@@ -740,7 +986,7 @@ def test_schedule_returns_active_medicines_id_and_time(api_env, auth_client):
         ]
     }
     # Listing the schedule must not create doses or advance dose rules.
-    assert db.get_today_doses(now=api_env["now"], db_path=api_env["db_path"]) == []
+    assert db.get_today_doses(api_env["user_id"], now=api_env["now"], db_path=api_env["db_path"]) == []
 
 
 @pytest.mark.parametrize("lang", ["hi-IN", "te-IN", "kn-IN"])
@@ -765,7 +1011,7 @@ def test_medicine_audio_returns_reminder_wav_in_saved_language(
         format_reminder(lang, "BP tablet", "after food"), lang
     )
     # Fetching reminder audio must not create or change doses.
-    assert db.get_today_doses(now=api_env["now"], db_path=api_env["db_path"]) == []
+    assert db.get_today_doses(api_env["user_id"], now=api_env["now"], db_path=api_env["db_path"]) == []
 
 
 def test_medicine_audio_404_for_missing_or_removed(auth_client, monkeypatch):

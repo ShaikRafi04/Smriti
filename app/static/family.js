@@ -25,15 +25,10 @@
 
   // Views
   const authLoading = document.getElementById("auth-loading");
-  const loginView = document.getElementById("login-view");
   const dashboardView = document.getElementById("dashboard-view");
   const refreshIndicator = document.getElementById("refresh-indicator");
-
-  // Login
-  const loginForm = document.getElementById("login-form");
-  const pinInput = document.getElementById("pin-input");
-  const loginBtn = document.getElementById("login-btn");
-  const loginError = document.getElementById("login-error");
+  const accountEmail = document.getElementById("account-email");
+  const logoutBtn = document.getElementById("logout-btn");
 
   // Settings
   const settingsForm = document.getElementById("settings-form");
@@ -62,7 +57,7 @@
   const todayEmpty = document.getElementById("today-empty");
   const todayList = document.getElementById("today-list");
 
-  if (!loginView || !dashboardView) {
+  if (!dashboardView) {
     return;
   }
 
@@ -156,29 +151,24 @@
     }, REFRESH_INTERVAL_MS);
   }
 
-  function showLogin(errorMessage = "") {
+  function redirectToLogin() {
     isLoggedIn = false;
     stopAutoRefresh();
-    authLoading.hidden = true;
-    dashboardView.hidden = true;
-    refreshIndicator.hidden = true;
-    loginView.hidden = false;
-    setFeedback(loginError, errorMessage, "error");
-    pinInput.focus();
+    const next = encodeURIComponent("/family");
+    window.location.replace(`/login?next=${next}`);
   }
 
   function showDashboard() {
     isLoggedIn = true;
     authLoading.hidden = true;
-    loginView.hidden = true;
     dashboardView.hidden = false;
     refreshIndicator.hidden = false;
-    setFeedback(loginError, "");
+    if (logoutBtn) logoutBtn.hidden = false;
     startAutoRefresh();
   }
 
   function handleUnauthorized() {
-    showLogin("Your session has expired. Please enter the PIN again.");
+    redirectToLogin();
   }
 
   function applySettingsToUi(settings) {
@@ -474,45 +464,37 @@
     }
   }
 
-  loginForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    setFeedback(loginError, "");
-    const pin = pinInput.value.trim();
-    if (!pin) {
-      setFeedback(loginError, "Please enter your PIN.", "error");
-      return;
-    }
-
-    loginBtn.disabled = true;
-    loginBtn.textContent = "Signing in…";
-
+  async function loadAccount() {
     try {
-      const resp = await fetch("/api/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin }),
-      });
+      const resp = await fetch("/api/me");
       if (resp.status === 401) {
-        setFeedback(loginError, "Wrong PIN. Please try again.", "error");
-        pinInput.select();
+        handleUnauthorized();
         return;
       }
       if (!resp.ok) {
         throw new Error(await readErrorDetail(resp));
       }
-      pinInput.value = "";
-      await bootstrapDashboard();
-    } catch (err) {
-      setFeedback(
-        loginError,
-        err && err.message ? err.message : "Could not sign in. Please try again.",
-        "error"
-      );
-    } finally {
-      loginBtn.disabled = false;
-      loginBtn.textContent = "Sign in";
+      const data = await resp.json();
+      if (accountEmail && typeof data.email === "string") {
+        accountEmail.textContent = data.email;
+        accountEmail.hidden = false;
+      }
+    } catch (_) {
+      // The dashboard still works without the email label.
     }
-  });
+  }
+
+  if (logoutBtn) {
+    logoutBtn.addEventListener("click", async () => {
+      logoutBtn.disabled = true;
+      try {
+        await fetch("/api/logout", { method: "POST" });
+      } catch (_) {
+        // Redirect to the login page even if the network call fails.
+      }
+      redirectToLogin();
+    });
+  }
 
   settingsForm.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -608,17 +590,16 @@
     try {
       const result = await loadSettings();
       if (result.unauthorized) {
-        showLogin();
+        redirectToLogin();
         return;
       }
       showDashboard();
-      await Promise.all([loadMedicines(), loadToday()]);
+      await Promise.all([loadAccount(), loadMedicines(), loadToday()]);
     } catch (err) {
-      showLogin(
-        err && err.message
-          ? `Unable to reach the server: ${err.message}`
-          : "Unable to reach the server. Please try again."
-      );
+      authLoading.hidden = false;
+      authLoading.textContent = err && err.message
+        ? `Unable to reach the server: ${err.message}`
+        : "Unable to reach the server. Please try again.";
     }
   }
 

@@ -33,10 +33,11 @@ Copy-Item .env.example .env
 
 Open `.env` and fill in your own values (never commit `.env` or share it):
 - `SARVAM_API_KEY` — your Sarvam API key
-- `APP_PIN` — a short PIN for the family dashboard and elder device login
-- `APP_SECRET` — a long random string used to sign login cookies
+- `APP_SECRET` — a long random string used to sign login cookies (required)
 - `COOKIE_SECURE` — keep `false` locally on `http://127.0.0.1:8000`; set to `true` in production over HTTPS (e.g., Render)
 - `DATABASE_URL` — optional locally (leave empty to use `smriti.db`); set it to a Neon Postgres connection string in production so data survives Render restarts
+
+The shared `APP_PIN` is no longer used: create an email/password account on `/login` instead. Existing shared-PIN demo rows and settings are removed on the first start after upgrading.
 
 ## Run the app
 With `.venv` activated:
@@ -66,10 +67,9 @@ Make sure `.env`, `*.db`, `cache/`, and `*.wav` are NOT committed (they are alre
 5. Create a free Postgres database on [Neon](https://neon.tech) and copy its connection string (it should look like `postgresql://user:password@host/dbname?sslmode=require`).
 6. On the prompt for environment variables marked `sync: false`, fill in:
    - `SARVAM_API_KEY`: your real Sarvam API key
-   - `APP_PIN`: your chosen PIN (e.g., 4–6 digits)
    - `APP_SECRET`: a long random secret string (you can generate one locally with `python -c "import secrets; print(secrets.token_hex(32))"`)
    - `DATABASE_URL`: your Neon Postgres connection string
-7. Click **Apply** (or **Create Blueprint** / **Deploy**).
+7. Click **Apply** (or **Create Blueprint** / **Deploy**). If an old `APP_PIN` variable is still listed on Render, delete it; it is no longer used.
 
 *(Alternative without Blueprint: **New +** → **Web Service** → pick your repo → Runtime: **Python** → Build Command: `pip install -r requirements.txt` → Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT` → Instance Type: **Free** → add the environment variables below in **Environment** → **Advanced** → Health Check Path: `/health` → **Create Web Service**.)*
 
@@ -78,15 +78,14 @@ In your service → **Environment**:
 | Key | Value |
 |---|---|
 | `SARVAM_API_KEY` | your Sarvam API key |
-| `APP_PIN` | your chosen PIN |
 | `APP_SECRET` | long random string |
 | `COOKIE_SECURE` | `true` |
 | `DATABASE_URL` | Neon Postgres connection string (with `?sslmode=require`) |
 
 ### 4. Verify the live site
 1. Wait until the deploy status shows **Live** and open `https://<your-app>.onrender.com/health` — you should see `{"ok":true}`.
-2. Open `https://<your-app>.onrender.com/family` and log in with `APP_PIN`.
-3. Add a **demo** medicine only (do not enter real personal or health data on a public link).
-4. Open `https://<your-app>.onrender.com/elder` on a phone over HTTPS, log in with `APP_PIN`, tap **Start**, allow the microphone, and test a reminder using **Remind now** from `/family`.
+2. Open `https://<your-app>.onrender.com/login` and create an account with a made-up email and a password of at least 8 characters.
+3. Open `https://<your-app>.onrender.com/family` and sign in with that account. Add a **demo** medicine only (do not enter real personal or health data on a public link).
+4. Open `https://<your-app>.onrender.com/elder` on a phone over HTTPS, sign in with the same account, tap **Start**, allow the microphone, and test a reminder using **Remind now** from `/family`.
 
 > **Good to know:** On Render's free plan, the server sleeps after ~15 minutes of inactivity (first load takes ~30–60 seconds). With `DATABASE_URL` set to Neon Postgres, medicines and doses persist across sleep, restarts and redeploys. Without `DATABASE_URL`, the app falls back to local SQLite (`smriti.db`) and data resets on Render restart. Open the page a minute before any live demo.

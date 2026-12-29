@@ -21,15 +21,8 @@
 
   // Views
   const loadingView = document.getElementById("elder-loading");
-  const loginView = document.getElementById("elder-login-view");
   const startView = document.getElementById("elder-start-view");
   const mainView = document.getElementById("elder-main-view");
-
-  // Login elements
-  const loginForm = document.getElementById("elder-login-form");
-  const pinInput = document.getElementById("elder-pin-input");
-  const loginBtn = document.getElementById("elder-login-btn");
-  const loginError = document.getElementById("elder-login-error");
 
   // Elder controls
   const startBtn = document.getElementById("elder-start-btn");
@@ -43,7 +36,7 @@
   const stopBtn = document.getElementById("elder-stop-btn");
   const retryBtn = document.getElementById("elder-retry-btn");
 
-  if (!startBtn || !mainView || !loginForm) {
+  if (!startBtn || !mainView) {
     return;
   }
 
@@ -216,22 +209,12 @@
     loopBusy = false;
   }
 
-  function showLogin(errorMessage = "") {
+  function redirectToLogin() {
     started = false;
     stopPolling();
     resetCycle();
-    loadingView.hidden = true;
-    startView.hidden = true;
-    mainView.hidden = true;
-    loginView.hidden = false;
-    if (errorMessage) {
-      loginError.textContent = errorMessage;
-      loginError.hidden = false;
-    } else {
-      loginError.textContent = "";
-      loginError.hidden = true;
-    }
-    pinInput.focus();
+    const next = encodeURIComponent(window.location.pathname + window.location.search);
+    window.location.replace(`/login?next=${next}`);
   }
 
   function showStartView() {
@@ -239,7 +222,6 @@
     stopPolling();
     resetCycle();
     loadingView.hidden = true;
-    loginView.hidden = true;
     mainView.hidden = true;
     startView.hidden = false;
     startBtn.textContent = label("start") || "Start";
@@ -248,7 +230,6 @@
   function enterWaiting({ resumePoll = true } = {}) {
     resetCycle();
     loadingView.hidden = true;
-    loginView.hidden = true;
     startView.hidden = true;
     mainView.hidden = false;
     showDoseInfo(null);
@@ -272,7 +253,6 @@
     retryAction = actionFn;
 
     loadingView.hidden = true;
-    loginView.hidden = true;
     startView.hidden = true;
     mainView.hidden = false;
     hideAllButtons();
@@ -365,7 +345,7 @@
   }
 
   function handleUnauthorized() {
-    showLogin("Your session expired. Please enter the PIN again.");
+    redirectToLogin();
   }
 
   async function fetchNext() {
@@ -390,7 +370,6 @@
     lastReplyStatus = "";
 
     loadingView.hidden = true;
-    loginView.hidden = true;
     startView.hidden = true;
     mainView.hidden = false;
     showDoseInfo(dose);
@@ -663,7 +642,7 @@
     try {
       const result = await fetchNext();
       if (result.unauthorized) {
-        showLogin();
+        redirectToLogin();
         return;
       }
       showStartView();
@@ -674,42 +653,6 @@
       showErrorState(() => bootstrap());
     }
   }
-
-  loginForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    loginError.hidden = true;
-    const pin = pinInput.value.trim();
-    if (!pin) {
-      loginError.textContent = "Please enter your PIN.";
-      loginError.hidden = false;
-      return;
-    }
-
-    loginBtn.disabled = true;
-    try {
-      const resp = await fetch("/api/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin }),
-      });
-      if (resp.status === 401) {
-        loginError.textContent = "Wrong PIN. Please try again.";
-        loginError.hidden = false;
-        pinInput.select();
-        return;
-      }
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-      pinInput.value = "";
-      await bootstrap();
-    } catch (_) {
-      loginError.textContent = "Could not sign in. Please try again.";
-      loginError.hidden = false;
-    } finally {
-      loginBtn.disabled = false;
-    }
-  });
 
   function startListening() {
     unlockAudio();

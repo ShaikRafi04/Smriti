@@ -74,7 +74,8 @@ def test_explicit_sqlite_path_ignores_database_url(monkeypatch, tmp_path):
     assert db._resolve_backend(path) == ("sqlite", path)
 
     db.init_db(path)
-    med = db.add_medicine("Local", "08:30", db_path=path, now=T0)
+    user = db.create_user("local@example.com", "hash", db_path=path, now=T0)
+    med = db.add_medicine(user["id"], "Local", "08:30", db_path=path, now=T0)
     assert med["name"] == "Local"
 
 
@@ -115,7 +116,19 @@ def test_postgres_connection_adapter_translates_placeholders_and_transactions():
 
 def test_init_db_uses_database_url_and_postgres_schema(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", PG_URL)
-    fake = RecordingPgConnection(select_row={"column_name": "created_at"})
+
+    class FreshPgConnection(RecordingPgConnection):
+        def execute(self, sql, params=()):
+            fake_executed = super().execute(sql, params)
+            if "information_schema.columns" in sql:
+                if "column_name = 'created_at'" in sql:
+                    return FakeResult({"column_name": "created_at"})
+                if "table_name = 'medicines'" in sql:
+                    return FakeResult(rows=[{"column_name": "user_id"}, {"column_name": "created_at"}])
+                return FakeResult(rows=[{"column_name": "user_id"}])
+            return fake_executed
+
+    fake = FreshPgConnection()
     seen_urls = []
 
     def fake_connect(url):
@@ -131,6 +144,7 @@ def test_init_db_uses_database_url_and_postgres_schema(monkeypatch):
     assert fake.closed is True
     assert fake.commits == 1
     combined_sql = "\n".join(sql for sql, _ in fake.executed)
+    assert "CREATE TABLE IF NOT EXISTS users" in combined_sql
     assert "CREATE TABLE IF NOT EXISTS medicines" in combined_sql
     assert "CREATE TABLE IF NOT EXISTS doses" in combined_sql
     assert "CREATE TABLE IF NOT EXISTS settings" in combined_sql
@@ -138,24 +152,75 @@ def test_init_db_uses_database_url_and_postgres_schema(monkeypatch):
     assert "AUTOINCREMENT" not in combined_sql
     assert "PRAGMA" not in combined_sql
     assert "information_schema.columns" in combined_sql
-    assert "ON CONFLICT DO NOTHING" in combined_sql
+    assert "PRIMARY KEY (user_id, key)" in combined_sql
+    assert "DROP TABLE settings" not in combined_sql
 
 
-def test_init_db_postgres_adds_missing_created_at_column(monkeypatch):
+def test_init_db_postgres_migrates_legacy_shared_pin_schema(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", PG_URL)
-    fake = RecordingPgConnection(select_row=None)
+
+    class LegacyPgConnection(RecordingPgConnection):
+        def execute(self, sql, params=()):
+            result = super().execute(sql, params)
+            if "table_name = 'medicines'" in sql and "AND column_name" not in sql:
+                return FakeResult(rows=[{"column_name": "id"}])
+            if "table_name = 'settings'" in sql:
+                return FakeResult(rows=[{"column_name": "key"}, {"column_name": "value"}])
+            if "column_name = 'created_at'" in sql:
+                return FakeResult(None)
+            return result
+
+    fake = LegacyPgConnection()
     monkeypatch.setattr(db, "_connect_postgres", lambda url: fake)
 
     db.init_db()
 
     combined_sql = "\n".join(sql for sql, _ in fake.executed)
+    assert "ALTER TABLE medicines ADD COLUMN user_id INTEGER" in combined_sql
+    assert "DROP TABLE settings" in combined_sql
+    assert "CREATE TABLE IF NOT EXISTS settings" in combined_sql
+    assert "DELETE FROM doses WHERE medicine_id IN" in combined_sql
+    assert "DELETE FROM medicines WHERE user_id IS NULL" in combined_sql
     assert "ALTER TABLE medicines ADD COLUMN created_at TEXT" in combined_sql
+
+
+def test_create_user_uses_returning_id_on_postgres(monkeypatch):
+    fake = RecordingPgConnection()
+    user_row = {
+        "id": 9,
+        "email": "pg@example.com",
+        "created_at": T0.isoformat(),
+    }
+
+    def execute(sql, params=()):
+        fake.executed.append((sql, params))
+        if "INSERT INTO users" in sql:
+            assert sql.rstrip().endswith("RETURNING id")
+            return FakeResult({"id": 9})
+        if "SELECT id, email, created_at FROM users WHERE id = ?" in sql:
+            return FakeResult(user_row)
+        if "INSERT INTO settings" in sql:
+            return FakeResult(None)
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+    fake.execute = execute
+    monkeypatch.setattr(db, "_connect", lambda db_path=None: _fake_connect(fake))
+
+    user = db.create_user("pg@example.com", "hash", now=T0, db_path=PG_URL)
+
+    assert user == {"id": 9, "email": "pg@example.com", "created_at": T0}
+    settings_inserts = [
+        sql for sql, _ in fake.executed if "INSERT INTO settings" in sql
+    ]
+    assert len(settings_inserts) == 2
+    assert all("ON CONFLICT DO NOTHING" in sql for sql in settings_inserts)
 
 
 def test_add_medicine_uses_returning_id_on_postgres(monkeypatch):
     fake = RecordingPgConnection()
     medicine_row = {
         "id": 7,
+        "user_id": 1,
         "name": "Metformin",
         "time_hhmm": "08:30",
         "note": "after food",
@@ -168,14 +233,14 @@ def test_add_medicine_uses_returning_id_on_postgres(monkeypatch):
         if "INSERT INTO medicines" in sql:
             assert sql.rstrip().endswith("RETURNING id")
             return FakeResult({"id": 7})
-        if "SELECT * FROM medicines WHERE id = ?" in sql:
+        if "SELECT * FROM medicines WHERE id = ? AND user_id = ?" in sql:
             return FakeResult(medicine_row)
         raise AssertionError(f"Unexpected SQL: {sql}")
 
     fake.execute = execute
     monkeypatch.setattr(db, "_connect", lambda db_path=None: _fake_connect(fake))
 
-    med = db.add_medicine("Metformin", "08:30", "after food", PG_URL, now=T0)
+    med = db.add_medicine(1, "Metformin", "08:30", "after food", PG_URL, now=T0)
 
     assert med["id"] == 7
     assert med["name"] == "Metformin"
@@ -198,7 +263,7 @@ def test_create_demo_dose_uses_returning_id_on_postgres(monkeypatch):
 
     def execute(sql, params=()):
         fake.executed.append((sql, params))
-        if "SELECT id FROM medicines WHERE id = ?" in sql:
+        if "SELECT id FROM medicines WHERE id = ? AND user_id = ?" in sql:
             return FakeResult({"id": 1})
         if "INSERT INTO doses" in sql:
             assert sql.rstrip().endswith("RETURNING id")
@@ -210,7 +275,7 @@ def test_create_demo_dose_uses_returning_id_on_postgres(monkeypatch):
     fake.execute = execute
     monkeypatch.setattr(db, "_connect", lambda db_path=None: _fake_connect(fake))
 
-    dose = db.create_demo_dose(1, now=T0, db_path=PG_URL)
+    dose = db.create_demo_dose(1, 1, now=T0, db_path=PG_URL)
 
     assert dose["id"] == 42
     assert dose["medicine_id"] == 1

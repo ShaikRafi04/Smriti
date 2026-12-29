@@ -13,35 +13,19 @@
         <h1>Smriti</h1>
         <p class="subtitle">Family Dashboard</p>
       </div>
-      <span id="refresh-indicator" class="refresh-indicator" hidden>
-        Auto-refreshes every 10 s
-      </span>
+      <div class="header-actions">
+        <span id="refresh-indicator" class="refresh-indicator" hidden>
+          Auto-refreshes every 10 s
+        </span>
+        <span id="account-email" class="account-email" hidden></span>
+        <button id="logout-btn" type="button" class="btn btn-secondary btn-sm" hidden>
+          Sign out
+        </button>
+      </div>
     </header>
 
     <section id="auth-loading" class="card state-box" role="status" aria-live="polite">
       Checking your session…
-    </section>
-
-    <section id="login-view" class="card login-card" hidden>
-      <h2>Enter Family PIN</h2>
-      <p class="helper-text">Sign in to manage medicines and check today's doses.</p>
-      <form id="login-form" class="stack-form">
-        <div class="field-group">
-          <label for="pin-input" class="field-label">PIN</label>
-          <input
-            id="pin-input"
-            name="pin"
-            type="password"
-            inputmode="numeric"
-            autocomplete="current-password"
-            class="text-input"
-            placeholder="Enter PIN"
-            required
-          >
-        </div>
-        <div id="login-error" class="inline-feedback is-error" role="alert" hidden></div>
-        <button id="login-btn" type="submit" class="btn btn-primary">Sign in</button>
-      </form>
     </section>
 
     <div id="dashboard-view" class="dashboard-grid" hidden>

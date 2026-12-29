@@ -27,17 +27,16 @@ An alarm rings and gets dismissed, and the family still doesn't know whether the
 ## Safety choices
 - A failed or unexpected classification becomes "unclear", never "taken".
 - Voice recordings are processed and not saved by the app.
-- PIN login with a limit on wrong attempts, and an hourly cap on voice uploads.
+- Email/password accounts use salted PBKDF2 password hashes, signed HttpOnly session cookies, a limit on wrong passwords, and an hourly cap on voice uploads per account.
+- Each account sees only its own medicines, settings and doses.
 - The Sarvam key stays on the server.
 
 Smriti is a reminder aid, not medical advice. A speech or language model can still make mistakes.
 
 ## Try it
-1. Open `/elder` on a phone, sign in, tap **Start** and allow the microphone.
-2. Open `/family` on another device and sign in.
-3. Press **Remind now**, then answer on the phone.
-
-The PIN is not published here. Please add made-up data only.
+1. Open `/login` and create an account (or sign in). The public link has open self sign-up; use made-up data only.
+2. Open `/elder` on a phone, sign in with the same account, tap **Start** and allow the microphone.
+3. Open `/family` on another device, sign in with the same account, press **Remind now**, then answer on the phone.
 
 One reply we tested: "कल लिया था, आज नहीं लिया" (I took it yesterday, not today) was classified **not taken**.
 
@@ -48,11 +47,12 @@ Browser → FastAPI → Sarvam APIs, with SQLite locally/tests and Neon Postgres
 See [SETUP.md](SETUP.md). Run tests with `pytest`; they do not call the real Sarvam API.
 
 ## Limits
-- **One family per deployment.** There are no accounts: everyone with the PIN sees the same data.
+- **One account per family.** Each account owns separate medicines, settings and doses; the elder signs in with the same account. Multiple family members cannot share one profile yet.
+- Existing shared-PIN demo rows and settings are cleared on the first start after upgrading, and `APP_PIN` is no longer used.
 - The elder page must stay open with the screen on. A web page cannot ring once it is closed.
 - With `DATABASE_URL` set to Neon Postgres, data survives Render restarts; without it, local SQLite resets on Render restarts.
 - Times are in India time.
 - Voice testing so far is limited and not done with a wide range of elderly speakers.
 
 ## Next
-Family accounts with a code to link the elder's phone, reminders that ring with the app closed, and phone calls for elders without smartphones.
+A separate code to link the elder's phone and shared family access, reminders that ring with the app closed, and phone calls for elders without smartphones.

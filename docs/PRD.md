@@ -10,18 +10,18 @@ Smriti speaks to the elder in Hindi, Telugu or Kannada, listens to the answer, a
 | User | Needs |
 |---|---|
 | Elder | Hear the reminder, answer by voice, one big button, no typing |
-| Family member | Add medicines and times, see taken / missed / unclear |
+| Family member | Create an account, add medicines and times, see taken / missed / unclear |
 
 ## 3. Scope
-**Must (P0):** medicine list with times; elder page that speaks and listens; reply understanding; dose statuses; **Hindi, Telugu and Kannada**; family dashboard; PIN; demo button; **Call now** button on any not_taken, missed or unclear dose.
+**Must (P0):** email/password accounts with open self sign-up and separate medicines, settings and doses per account; login page; medicine list with times; elder page that speaks and listens; reply understanding; dose statuses; **Hindi, Telugu and Kannada**; family dashboard; demo button; **Call now** button on any not_taken, missed or unclear dose.
 **Should (P1, only if Day 3 ends green):** English translation of the elder's words on the dashboard; spoken thank-you.
-**Not doing:** phone calls, WhatsApp, SMS, push alerts, accounts, medical advice, drug checks, native app.
+**Not doing:** phone calls, WhatsApp, SMS, push alerts, shared family access, medical advice, drug checks, native app.
 
 **Known limit, say it openly:** a web page can only speak while it is open. The elder page stays open on a phone or tablet after one "Start" tap.
 
 ## 4. Flows
-**Family:** enter PIN > choose the elder's language > add medicine name (as the family says it), time, note such as "after food" > see today's doses.
-**Elder:** tap Start (unlocks audio) > at dose time the page speaks > microphone button appears > elder answers > page speaks a short confirmation.
+**Family:** open `/login` > sign in or create an account with email + password > choose the elder's language > add medicine name (as the family says it), time, note such as "after food" > see today's doses.
+**Elder:** sign in once with the same account > tap Start (unlocks audio) > at dose time the page speaks > microphone button appears > elder answers > page speaks a short confirmation.
 **Demo:** "Remind now" on the dashboard creates a dose due immediately.
 
 ## 5. Dose states
@@ -38,25 +38,27 @@ Smriti speaks to the elder in Hindi, Telugu or Kannada, listens to the answer, a
 Rules: taken, not_taken and missed are final. At most 3 reminders per dose, 5 min apart if unanswered. The dashboard highlights not_taken, missed and unclear. All times are Asia/Kolkata. Timings are settings so tests and the demo can shorten them.
 
 ## 6. Architecture
-Browser (elder.html, family.html) > FastAPI > Sarvam APIs, with SQLite locally/tests and Postgres (Neon) via `DATABASE_URL` in production.
+Browser (login.html, elder.html, family.html) > FastAPI > Sarvam APIs, with SQLite locally/tests and Postgres (Neon) via `DATABASE_URL` in production.
 The elder page calls GET /api/next every 10 seconds; that call also updates due and missed doses, so no scheduler is needed. The dashboard does the same update when it loads.
 
 ```
-app/main.py      routes, PIN check
+app/main.py      routes, password hashing, session check
 app/sarvam.py    the only file that calls Sarvam
 app/doses.py     state rules (pure functions, time passed in)
 app/db.py        storage (SQLite local/tests, Postgres via DATABASE_URL)
 app/languages.py codes, spoken lines, screen labels for hi, te, kn
-app/static/      elder.html, family.html, app.js, style.css
-tests/           test_doses.py, test_api.py, test_classify.py
+app/static/      login.html, elder.html, family.html, login.js, app.js, style.css
+tests/           test_doses.py, test_api.py, test_classify.py, test_security.py
 requirements.txt: fastapi uvicorn requests python-dotenv python-multipart tzdata psycopg[binary] pytest httpx
 ```
 
 ## 7. Data
-medicines(id, name, time_hhmm, note, active)
+users(id, email UNIQUE, password_hash, created_at)
+medicines(id, user_id, name, time_hhmm, note, active)
 doses(id, medicine_id, due_at, status, attempts, next_prompt_at, heard_text, english_text, updated_at), unique on (medicine_id, due_at)
-settings(key, value): language = hi-IN, te-IN or kn-IN (default kn-IN); elder_phone (optional)
+settings(user_id, key, value): language = hi-IN, te-IN or kn-IN (default kn-IN); elder_phone (optional)
 Storage: SQLite locally/tests; Postgres when `DATABASE_URL` is set, so data survives Render restarts.
+Each account owns only its own medicines, settings and doses. Emails are stored lowercase; passwords are stored only as salted PBKDF2 hashes. Existing shared-PIN demo rows/settings have no owner and are removed on migration; `APP_PIN` is no longer used.
 Call now is a `tel:` link to elder_phone, hidden if empty. Use a fake number on the public demo. It works best when the dashboard is opened on a phone.
 
 The language is read when a dose is announced and answered. Audio cache keys include the language.
@@ -64,17 +66,19 @@ The language is read when a dose is announced and answered. Audio cache keys inc
 ## 8. Our API
 | Route | Does |
 |---|---|
-| POST /api/login | PIN from .env; sets a signed, HttpOnly cookie |
-| GET/PUT /api/settings | read or change the language and elder_phone (PIN); reject other codes |
-| GET/POST/DELETE /api/medicines | manage list (PIN) |
-| GET /api/today | today's doses (PIN) |
-| POST /api/demo/{medicine_id} | dose due now (PIN) |
-| GET /api/next | the dose to announce now, or null |
+| POST /api/signup | email + password (min 8 chars); open self sign-up; creates account and session |
+| POST /api/login | email + password; sets a signed, HttpOnly, user-bound cookie |
+| POST /api/logout | clears the session cookie |
+| GET /api/me | signed-in account email |
+| GET/PUT /api/settings | read or change the account's language and elder_phone; reject other codes |
+| GET/POST/DELETE /api/medicines | manage the account's list |
+| GET /api/today | the account's doses today |
+| POST /api/demo/{medicine_id} | the account's dose due now |
+| GET /api/next | the account's dose to announce now, or null |
 | GET /api/doses/{id}/audio | reminder audio (cached) |
 | POST /api/doses/{id}/reply | upload audio; returns status and confirmation text |
 
-Reply limits: audio under 2 MB and 30 seconds; reject replies for doses in a final state.
-The elder routes also need the cookie: log in once on the elder's device.
+Every route above except signup/login/logout/health needs the session cookie and is scoped to its account. Wrong passwords are rate-limited. Reply limits: audio under 2 MB and 30 seconds, 60 voice uploads per hour per account; reject replies for doses in a final state. The elder routes need the same account cookie: log in once on the elder's device.
 
 ## 9. Sarvam APIs
 Base https://api.sarvam.ai, header `api-subscription-key`. Checked against the docs on Dec 24, 2026.
@@ -131,13 +135,14 @@ Add at least 10 more per language. A false "taken" is the worst failure.
 The last line only marks the dashboard; nothing is sent to anyone. Add the medicine note after {name} if present; the family types name and note in the elder's language. The elder page's buttons and states use the chosen language. The dashboard is in English.
 
 ## 12. Screens
-**Elder:** very large text, high contrast, one button at a time (Start, then Speak / Stop). Recording stops itself at 10 s. States: waiting, speaking, listening, thinking, done, error (with a retry button).
-**Family:** PIN form, add-medicine form, today's list with colored status AND a text label, heard words, Remind now. States: empty, loading, error.
+**Login:** sign in or create account with email + password (confirm password); required footer.
+**Elder:** very large text, high contrast, one button at a time (Start, then Speak / Stop). Recording stops itself at 10 s. States: waiting, speaking, listening, thinking, done, error (with a retry button). Redirects to `/login` when signed out.
+**Family:** sign in required (redirects to `/login`), account email + sign out, add-medicine form, today's list with colored status AND a text label, heard words, Remind now. States: empty, loading, error.
 
 ## 13. Safety and privacy
-- Footer on both pages: "A reminder aid only. Not medical advice."
+- Footer on all pages: "A reminder aid only. Not medical advice."
 - Demo data only on the public link. Voice recordings are processed and discarded, never saved.
-- PIN and secret in .env. Cap the number of reply uploads per hour to protect credits.
+- `APP_SECRET` in .env signs cookies; passwords are stored only as PBKDF2 hashes. Cap the number of reply uploads per hour per account to protect credits.
 - Get permission before filming anyone.
 
 ## 14. Definition of done
