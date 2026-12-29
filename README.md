@@ -42,7 +42,7 @@ The PIN is not published here. Please add made-up data only.
 One reply we tested: "कल लिया था, आज नहीं लिया" (I took it yesterday, not today) was classified **not taken**.
 
 ## Architecture
-Browser → FastAPI → Sarvam APIs, with SQLite for storage. Plain HTML, CSS and JavaScript.
+Browser → FastAPI → Sarvam APIs, with SQLite locally/tests and Neon Postgres in production (`DATABASE_URL`). Plain HTML, CSS and JavaScript.
 
 ## Run locally
 See [SETUP.md](SETUP.md). Run tests with `pytest`; they do not call the real Sarvam API.
@@ -50,7 +50,7 @@ See [SETUP.md](SETUP.md). Run tests with `pytest`; they do not call the real Sar
 ## Limits
 - **One family per deployment.** There are no accounts: everyone with the PIN sees the same data.
 - The elder page must stay open with the screen on. A web page cannot ring once it is closed.
-- Data can reset when the free server restarts.
+- With `DATABASE_URL` set to Neon Postgres, data survives Render restarts; without it, local SQLite resets on Render restarts.
 - Times are in India time.
 - Voice testing so far is limited and not done with a wide range of elderly speakers.
 

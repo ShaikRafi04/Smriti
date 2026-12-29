@@ -31,7 +31,8 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 load_dotenv(ENV_PATH)
 
-DB_PATH = db.DEFAULT_DB_PATH
+# None lets app.db choose DATABASE_URL (Postgres) when set, else local smriti.db.
+DB_PATH: str | Path | None = None
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MB
 
 SESSION_COOKIE_NAME = "smriti_session"

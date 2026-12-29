@@ -15,5 +15,7 @@ services:
         sync: false
       - key: COOKIE_SECURE
         value: "true"
+      - key: DATABASE_URL
+        sync: false
       - key: SEED_DEMO
         value: "true"

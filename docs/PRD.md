@@ -38,24 +38,25 @@ Smriti speaks to the elder in Hindi, Telugu or Kannada, listens to the answer, a
 Rules: taken, not_taken and missed are final. At most 3 reminders per dose, 5 min apart if unanswered. The dashboard highlights not_taken, missed and unclear. All times are Asia/Kolkata. Timings are settings so tests and the demo can shorten them.
 
 ## 6. Architecture
-Browser (elder.html, family.html) > FastAPI > Sarvam APIs, with SQLite for storage.
+Browser (elder.html, family.html) > FastAPI > Sarvam APIs, with SQLite locally/tests and Postgres (Neon) via `DATABASE_URL` in production.
 The elder page calls GET /api/next every 10 seconds; that call also updates due and missed doses, so no scheduler is needed. The dashboard does the same update when it loads.
 
 ```
 app/main.py      routes, PIN check
 app/sarvam.py    the only file that calls Sarvam
 app/doses.py     state rules (pure functions, time passed in)
-app/db.py        SQLite
+app/db.py        storage (SQLite local/tests, Postgres via DATABASE_URL)
 app/languages.py codes, spoken lines, screen labels for hi, te, kn
 app/static/      elder.html, family.html, app.js, style.css
 tests/           test_doses.py, test_api.py, test_classify.py
-requirements.txt: fastapi uvicorn requests python-dotenv python-multipart tzdata pytest httpx
+requirements.txt: fastapi uvicorn requests python-dotenv python-multipart tzdata psycopg[binary] pytest httpx
 ```
 
 ## 7. Data
 medicines(id, name, time_hhmm, note, active)
 doses(id, medicine_id, due_at, status, attempts, next_prompt_at, heard_text, english_text, updated_at), unique on (medicine_id, due_at)
 settings(key, value): language = hi-IN, te-IN or kn-IN (default kn-IN); elder_phone (optional)
+Storage: SQLite locally/tests; Postgres when `DATABASE_URL` is set, so data survives Render restarts.
 Call now is a `tel:` link to elder_phone, hidden if empty. Use a fake number on the public demo. It works best when the dashboard is opened on a phone.
 
 The language is read when a dose is announced and answered. Audio cache keys include the language.

@@ -4,5 +4,6 @@ requests
 python-dotenv
 python-multipart
 tzdata
+psycopg[binary]
 pytest
 httpx
