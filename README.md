@@ -8,7 +8,7 @@
 [![Mobile](https://img.shields.io/badge/Android-Native_Kotlin-171a3a?style=flat-square)](#native-android-companion)
 
 **Live App:** [https://smriti-luel.onrender.com](https://smriti-luel.onrender.com) *(Render free tier sleeps when idle — allow ~30–60 seconds on the first load)*  
-**Demo Video:** *[Add your YouTube / Drive demo link here]*  
+**Demo Video:** *[Demo link](https://drive.google.com/file/d/1NMlHpV-hQvfwDbIJEsecBdkyqJ0NCl4z/view)*  
 **Setup Guide:** [SETUP.md](SETUP.md)
 
 ---
