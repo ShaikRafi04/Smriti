@@ -56,6 +56,8 @@ class AlarmService : Service() {
         Thread {
             // Also checked on the first ring: a queued medicine may already be answered.
             val skip = id != 0 && Sync.answered(id, attempt)
+            // Self-heal if an earlier sync missed the voice file (for example after a timeout).
+            if (!skip && id != 0) Sync.ensureAudio(this@AlarmService, id)
             handler.post {
                 if (stopped) return@post
                 if (skip) {
@@ -93,8 +95,12 @@ class AlarmService : Service() {
 
     private fun play(id: Int, times: Int) {
         val saved = Sync.audioFile(this, id)
+        val voiceReady = id != 0 && Sync.isVoiceReady(this, id)
+        if (id != 0 && !voiceReady) {
+            Log.d("smriti", "voice missing id=$id; using fallback alarm tone")
+        }
         val uri = when {
-            saved.exists() -> Uri.fromFile(saved)
+            voiceReady -> Uri.fromFile(saved)
             id == 0 -> Uri.parse("android.resource://$packageName/${R.raw.test}")
             else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
         }
