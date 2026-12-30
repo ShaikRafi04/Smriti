@@ -324,6 +324,49 @@ def test_old_v1_pin_session_cookie_is_rejected(api_env, registered_user):
     assert client.get("/api/settings").status_code == 401
 
 
+LEGACY_ANDROID_USER_AGENT = (
+    "Dalvik/2.1.0 (Linux; U; Android 14; Pixel 8 Build/AP2A.240805.005)"
+)
+
+
+def test_legacy_android_schedule_kill_switch_returns_empty_without_leaking_data(
+    api_env, auth_client
+):
+    created = auth_client.post(
+        "/api/medicines",
+        json={"name": "BP tablet", "time_hhmm": "09:00", "note": ""},
+    )
+    assert created.status_code == 201
+
+    legacy = TestClient(app)
+    resp = legacy.get(
+        "/api/schedule",
+        headers={"User-Agent": LEGACY_ANDROID_USER_AGENT},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"medicines": []}
+    assert legacy.get(
+        "/api/today",
+        headers={"User-Agent": LEGACY_ANDROID_USER_AGENT},
+    ).status_code == 401
+
+    current = auth_client.get(
+        "/api/schedule",
+        headers={"User-Agent": "SmritiAndroid/1.0"},
+    )
+    assert current.status_code == 200
+    assert current.json()["medicines"][0]["time"] == "09:00"
+
+
+def test_new_android_app_schedule_still_requires_auth(api_env):
+    client = TestClient(app)
+    resp = client.get(
+        "/api/schedule",
+        headers={"User-Agent": "SmritiAndroid/1.0"},
+    )
+    assert resp.status_code == 401
+
+
 def test_settings_get_and_put(auth_client):
     res = auth_client.get("/api/settings")
     assert res.status_code == 200

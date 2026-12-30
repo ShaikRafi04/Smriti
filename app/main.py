@@ -433,6 +433,12 @@ def require_auth(request: Request) -> int:
     return user_id
 
 
+def _is_legacy_android_client(request: Request) -> bool:
+    # Pre-login APKs used HttpURLConnection's default Android User-Agent.
+    user_agent = request.headers.get("user-agent", "").strip()
+    return user_agent.startswith("Dalvik/")
+
+
 def _hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac(
@@ -1175,7 +1181,13 @@ def api_delete_medicine(
 
 
 @app.get("/api/schedule")
-def api_schedule(user_id: int = Depends(require_auth)) -> dict[str, list[dict[str, Any]]]:
+def api_schedule(request: Request) -> dict[str, list[dict[str, Any]]]:
+    if _is_legacy_android_client(request):
+        # Mitigation for phones with the pre-login APK installed: it ignores
+        # 401 responses and keeps cached alarms forever. An empty schedule
+        # makes it cancel those alarms and delete its cached audio.
+        return {"medicines": []}
+    user_id = require_auth(request)
     medicines = db.list_medicines(user_id, active_only=True, db_path=DB_PATH)
     return {
         "medicines": [
