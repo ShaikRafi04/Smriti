@@ -5,6 +5,7 @@ import binascii
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 import requests
@@ -21,7 +22,7 @@ load_dotenv(ENV_PATH)
 BASE_URL = "https://api.sarvam.ai"
 TTS_URL = f"{BASE_URL}/text-to-speech"
 STT_URL = f"{BASE_URL}/speech-to-text"
-CHAT_URL = f"{BASE_URL}/v1/chat/completions"
+CHAT_URL = f"{BASE_URL}/v2/chat/completions"
 
 TTS_MODEL = "bulbul:v3"
 TTS_SPEAKER = "shubh"
@@ -45,6 +46,9 @@ CLASSIFY_SYSTEM_PROMPT = (
 
 REQUEST_TIMEOUT = 20
 MAX_ATTEMPTS = 2  # initial attempt + 1 retry
+RETRY_BASE_DELAY_SECONDS = 0.25
+RETRY_MAX_DELAY_SECONDS = 2.0
+TTS_CACHE_MAX_AGE_DAYS = 30
 
 
 class SarvamError(Exception):
@@ -73,16 +77,21 @@ def _safe_http_error(resp: requests.Response, api_key: str) -> str:
     if code == 403:
         return "Sarvam authentication failed (HTTP 403)."
     if code == 422:
-        raw = resp.text if isinstance(resp.text, str) else ""
-        detail = _redact(raw.strip()[:200], api_key)
-        if detail:
-            return f"Sarvam rejected the request input (HTTP 422): {detail}"
+        # Never echo the upstream validation body: it may include private
+        # transcript or medicine text from the request.
         return "Sarvam rejected the request input (HTTP 422)."
     if code == 429:
         return "Sarvam rate limit exceeded (HTTP 429)."
     if 500 <= code < 600:
         return f"Sarvam server error (HTTP {code})."
     return f"Sarvam request failed (HTTP {code})."
+
+
+def _retry_delay_seconds(attempt: int) -> float:
+    return min(
+        RETRY_BASE_DELAY_SECONDS * (2 ** max(attempt, 0)),
+        RETRY_MAX_DELAY_SECONDS,
+    )
 
 
 def _post_with_retry(url: str, *, headers: dict[str, str], api_key: str, **kwargs) -> requests.Response:
@@ -93,6 +102,7 @@ def _post_with_retry(url: str, *, headers: dict[str, str], api_key: str, **kwarg
         except requests.RequestException as exc:
             if is_last:
                 raise SarvamError(f"Sarvam request failed: {type(exc).__name__}") from None
+            time.sleep(_retry_delay_seconds(attempt))
             continue
 
         if resp.status_code == 200:
@@ -100,6 +110,7 @@ def _post_with_retry(url: str, *, headers: dict[str, str], api_key: str, **kwarg
 
         should_retry = resp.status_code == 429 or 500 <= resp.status_code < 600
         if should_retry and not is_last:
+            time.sleep(_retry_delay_seconds(attempt))
             continue
 
         raise SarvamError(_safe_http_error(resp, api_key), status_code=resp.status_code)
@@ -120,9 +131,15 @@ def speak(text: str, lang: str) -> bytes:
     if len(text) > TTS_MAX_CHARS:
         raise ValueError(f"Text exceeds the {TTS_MAX_CHARS}-character Sarvam TTS limit.")
 
+    cache_enabled = os.getenv("SMRITI_TTS_CACHE", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
     cache_key = _tts_cache_key(text, lang, TTS_SPEAKER, TTS_MODEL)
     cache_path = CACHE_DIR / f"{cache_key}.wav"
-    if cache_path.is_file():
+    if cache_enabled and cache_path.is_file():
         return cache_path.read_bytes()
 
     api_key = _get_api_key()
@@ -155,9 +172,43 @@ def speak(text: str, lang: str) -> bytes:
     if not audio_bytes:
         raise SarvamError("Sarvam TTS returned empty audio.")
 
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_path.write_bytes(audio_bytes)
+    if cache_enabled:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(CACHE_DIR, 0o700)
+        except OSError:
+            pass
+        cache_path.write_bytes(audio_bytes)
+        try:
+            os.chmod(cache_path, 0o600)
+        except OSError:
+            pass
     return audio_bytes
+
+
+def cleanup_tts_cache(
+    max_age_days: int | None = None,
+    cache_dir: Path | None = None,
+) -> int:
+    """Delete old cached TTS audio files and return how many were removed."""
+    target_dir = CACHE_DIR if cache_dir is None else cache_dir
+    if not target_dir.is_dir():
+        return 0
+    days = TTS_CACHE_MAX_AGE_DAYS if max_age_days is None else max_age_days
+    if days <= 0:
+        raise ValueError("max_age_days must be positive.")
+    cutoff = time.time() - days * 24 * 3600
+    removed = 0
+    for path in target_dir.iterdir():
+        if not path.is_file() or path.suffix.lower() != ".wav":
+            continue
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def transcribe(audio_bytes: bytes, filename: str, content_type: str, lang: str) -> str:

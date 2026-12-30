@@ -1,6 +1,8 @@
 import base64
 import hashlib
 import json
+import os
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -221,3 +223,68 @@ def test_missing_api_key_raises_clean_error_for_uncached_calls(isolated_env, mon
     with pytest.raises(sarvam.SarvamError) as exc_info:
         sarvam.speak("नमस्ते", "hi-IN")
     assert "SARVAM_API_KEY" in str(exc_info.value)
+
+
+def test_retry_uses_backoff_sleep_between_attempts(isolated_env, monkeypatch):
+    sleep_mock = MagicMock()
+    monkeypatch.setattr(sarvam.time, "sleep", sleep_mock)
+    post_mock = MagicMock(
+        side_effect=[
+            _mock_response(429, text="slow down"),
+            _mock_response(200, {"transcript": "haan"}),
+        ]
+    )
+    monkeypatch.setattr(requests, "post", post_mock)
+
+    assert sarvam.transcribe(SAMPLE_WAV, "reply.wav", "audio/wav", "hi-IN") == "haan"
+    assert post_mock.call_count == 2
+    sleep_mock.assert_called_once_with(sarvam.RETRY_BASE_DELAY_SECONDS)
+
+
+def test_422_error_does_not_echo_upstream_body(isolated_env, monkeypatch):
+    sensitive = "private transcript about a medicine"
+    post_mock = MagicMock(
+        return_value=_mock_response(422, text=f"detail: {sensitive} {FAKE_API_KEY}")
+    )
+    monkeypatch.setattr(requests, "post", post_mock)
+
+    with pytest.raises(sarvam.SarvamError) as exc_info:
+        sarvam.speak("नमस्ते", "hi-IN")
+    message = str(exc_info.value)
+    assert "422" in message
+    assert sensitive not in message
+    assert FAKE_API_KEY not in message
+    assert post_mock.call_count == 1
+
+
+def test_cleanup_tts_cache_removes_only_old_wav_files(isolated_env, monkeypatch):
+    cache_dir = isolated_env
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    old = cache_dir / "old.wav"
+    recent = cache_dir / "recent.wav"
+    other = cache_dir / "keep.txt"
+    old.write_bytes(b"old")
+    recent.write_bytes(b"new")
+    other.write_text("keep")
+    now = time.time()
+    old_time = now - 40 * 24 * 3600
+    for path in (old, recent, other):
+        os.utime(path, (old_time if path is old else now, old_time if path is old else now))
+
+    removed = sarvam.cleanup_tts_cache(max_age_days=30, cache_dir=cache_dir)
+    assert removed == 1
+    assert not old.exists()
+    assert recent.exists()
+    assert other.exists()
+
+
+def test_tts_cache_can_be_disabled_with_env(isolated_env, monkeypatch):
+    monkeypatch.setenv("SMRITI_TTS_CACHE", "0")
+    b64 = base64.b64encode(SAMPLE_WAV).decode("ascii")
+    post_mock = MagicMock(return_value=_mock_response(200, {"audios": [b64]}))
+    monkeypatch.setattr(requests, "post", post_mock)
+
+    assert sarvam.speak("नमस्ते", "hi-IN") == SAMPLE_WAV
+    assert sarvam.speak("नमस्ते", "hi-IN") == SAMPLE_WAV
+    assert post_mock.call_count == 2
+    assert not isolated_env.exists() or list(isolated_env.glob("*.wav")) == []

@@ -58,7 +58,7 @@ def test_classify_accepts_all_valid_labels_and_sends_exact_payload(fake_key, mon
     assert len(calls) == 1
 
     url, kwargs = calls[0]
-    assert url == "https://api.sarvam.ai/v1/chat/completions"
+    assert url == "https://api.sarvam.ai/v2/chat/completions"
     assert kwargs["timeout"] == 20
     assert kwargs["headers"] == {
         "api-subscription-key": FAKE_API_KEY,

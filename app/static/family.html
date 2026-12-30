@@ -135,10 +135,97 @@
           <button id="settings-save-btn" type="submit" class="btn btn-primary">Save settings</button>
         </form>
       </section>
+
+      <!-- Account and privacy -->
+      <section class="card" aria-labelledby="account-heading">
+        <h2 id="account-heading">Account &amp; privacy</h2>
+        <p class="helper-text">
+          Export a copy of your account data, change your password, or permanently delete your account.
+          <a href="/privacy">Read the privacy notice</a>.
+        </p>
+        <p>
+          <a id="export-data-link" href="/api/account/export" class="btn btn-secondary btn-sm" download>
+            Export my data (JSON)
+          </a>
+        </p>
+
+        <div class="divider"></div>
+        <h3 class="sub-heading">Change password</h3>
+        <form id="password-form" class="stack-form">
+          <div class="field-group">
+            <label for="current-password" class="field-label">Current password</label>
+            <input
+              id="current-password"
+              name="current_password"
+              type="password"
+              class="text-input"
+              autocomplete="current-password"
+              maxlength="128"
+              required
+            >
+          </div>
+          <div class="field-group">
+            <label for="new-password" class="field-label">New password</label>
+            <input
+              id="new-password"
+              name="new_password"
+              type="password"
+              class="text-input"
+              autocomplete="new-password"
+              minlength="8"
+              maxlength="128"
+              required
+            >
+          </div>
+          <div class="field-group">
+            <label for="confirm-new-password" class="field-label">Confirm new password</label>
+            <input
+              id="confirm-new-password"
+              name="confirm_new_password"
+              type="password"
+              class="text-input"
+              autocomplete="new-password"
+              minlength="8"
+              maxlength="128"
+              required
+            >
+          </div>
+          <div id="password-feedback" class="inline-feedback" role="status" aria-live="polite" hidden></div>
+          <button id="password-save-btn" type="submit" class="btn btn-primary">Change password</button>
+        </form>
+
+        <div class="divider"></div>
+        <h3 class="sub-heading">Delete account</h3>
+        <p class="helper-text">
+          This permanently deletes your account, medicines, settings and dose history. It cannot be undone.
+        </p>
+        <form id="delete-account-form" class="stack-form">
+          <div class="field-group">
+            <label for="delete-password" class="field-label">Confirm your password</label>
+            <input
+              id="delete-password"
+              name="delete_password"
+              type="password"
+              class="text-input"
+              autocomplete="current-password"
+              maxlength="128"
+              required
+            >
+          </div>
+          <div class="field-group">
+            <label class="checkbox-label">
+              <input id="delete-confirm" type="checkbox" required>
+              I understand that deleting my account cannot be undone.
+            </label>
+          </div>
+          <div id="delete-feedback" class="inline-feedback" role="alert" hidden></div>
+          <button id="delete-account-btn" type="submit" class="btn btn-danger">Delete account</button>
+        </form>
+      </section>
     </div>
   </main>
 
-  <footer>A reminder aid only. Not medical advice.</footer>
+  <footer>A reminder aid only. Not medical advice. <a href="/privacy">Privacy notice</a></footer>
   <script src="/static/family.js"></script>
 </body>
 </html>

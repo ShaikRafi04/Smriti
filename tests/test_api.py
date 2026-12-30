@@ -13,7 +13,7 @@ from app.main import app
 IST = ZoneInfo("Asia/Kolkata")
 TEST_EMAIL = "family@example.com"
 TEST_PASSWORD = "correct-horse-123"
-TEST_SECRET = "test-secret-key-for-hmac"
+TEST_SECRET = "test-secret-key-for-hmac-0123456789"
 
 
 def test_hello_page_loads():

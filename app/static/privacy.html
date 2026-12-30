@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smriti — Privacy notice</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="container">
+    <h1>Privacy notice</h1>
+    <p>Smriti is a family medicine reminder aid. It is not medical advice.</p>
+
+    <section class="card">
+      <h2>What we store</h2>
+      <ul>
+        <li>Your account email address and a one-way password hash.</li>
+        <li>The elder's language, optional phone number, medicine names, times and notes.</li>
+        <li>Today's and recent dose statuses, reminder attempts, and the transcript heard from the elder.</li>
+        <li>A hashed session token. The raw session token is stored only in your browser cookie.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>Third-party processing</h2>
+      <p>
+        Reminder text is sent to Sarvam AI to generate speech. Recorded answers are sent to
+        Sarvam AI for speech-to-text and reply classification. Audio recordings are kept in
+        memory only for the request and are not saved by Smriti. Text-to-speech audio may be
+        cached on the server as plaintext WAV files for up to 30 days to reduce cost; operators
+        can disable this cache with <code>SMRITI_TTS_CACHE=0</code>.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>Retention and your choices</h2>
+      <p>
+        Dose records older than 90 days and expired sessions are removed automatically on
+        server startup. You can export all of your account data or permanently delete your
+        account, medicines, doses, settings and sessions from the Family Dashboard or its
+        account API. Deleting an account cannot be undone.
+      </p>
+    </section>
+
+    <p><a href="/">Back to home</a></p>
+  </main>
+  <footer>A reminder aid only. Not medical advice.</footer>
+</body>
+</html>

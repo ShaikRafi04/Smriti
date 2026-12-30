@@ -3,6 +3,7 @@
 
 (() => {
   const REFRESH_INTERVAL_MS = 10000;
+  const REQUEST_TIMEOUT_MS = 15000;
   const ALERT_STATUSES = new Set(["not_taken", "missed", "unclear"]);
   const ALL_STATUSES = new Set([
     "pending",
@@ -57,15 +58,64 @@
   const todayEmpty = document.getElementById("today-empty");
   const todayList = document.getElementById("today-list");
 
+  // Account controls
+  const passwordForm = document.getElementById("password-form");
+  const currentPassword = document.getElementById("current-password");
+  const newPassword = document.getElementById("new-password");
+  const confirmNewPassword = document.getElementById("confirm-new-password");
+  const passwordSaveBtn = document.getElementById("password-save-btn");
+  const passwordFeedback = document.getElementById("password-feedback");
+  const deleteAccountForm = document.getElementById("delete-account-form");
+  const deletePassword = document.getElementById("delete-password");
+  const deleteConfirm = document.getElementById("delete-confirm");
+  const deleteAccountBtn = document.getElementById("delete-account-btn");
+  const deleteFeedback = document.getElementById("delete-feedback");
+
   if (!dashboardView) {
     return;
   }
 
   let isLoggedIn = false;
+  let redirecting = false;
   let refreshTimer = null;
   let todayRequestInFlight = false;
   let currentElderPhone = "";
   let lastDoses = [];
+  let sessionGeneration = 0;
+  const activeRequests = new Set();
+
+  function abortActiveRequests() {
+    for (const controller of activeRequests) {
+      try {
+        controller.abort();
+      } catch (_) {
+        // Ignore abort errors.
+      }
+    }
+    activeRequests.clear();
+  }
+
+  async function apiFetch(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+    const controller = new AbortController();
+    activeRequests.add(controller);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      clearTimeout(timeoutId);
+      activeRequests.delete(controller);
+    }
+  }
+
+  function errorMessage(err, fallback) {
+    if (err && err.name === "AbortError") {
+      return "Request timed out. Please try again.";
+    }
+    if (err && typeof err.message === "string" && err.message) {
+      return err.message;
+    }
+    return fallback;
+  }
 
   function setFeedback(el, message, kind = "info") {
     if (!message) {
@@ -145,15 +195,19 @@
   function startAutoRefresh() {
     stopAutoRefresh();
     refreshTimer = setInterval(() => {
-      if (isLoggedIn) {
+      if (isLoggedIn && !redirecting) {
         loadToday({ background: true });
       }
     }, REFRESH_INTERVAL_MS);
   }
 
   function redirectToLogin() {
+    if (redirecting) return;
+    redirecting = true;
     isLoggedIn = false;
     stopAutoRefresh();
+    sessionGeneration += 1;
+    abortActiveRequests();
     const next = encodeURIComponent("/family");
     window.location.replace(`/login?next=${next}`);
   }
@@ -330,7 +384,9 @@
   }
 
   async function loadSettings() {
-    const resp = await fetch("/api/settings");
+    const generation = sessionGeneration;
+    const resp = await apiFetch("/api/settings");
+    if (generation !== sessionGeneration) return { stale: true };
     if (resp.status === 401) {
       return { unauthorized: true };
     }
@@ -338,14 +394,17 @@
       throw new Error(await readErrorDetail(resp));
     }
     const data = await resp.json();
+    if (generation !== sessionGeneration) return { stale: true };
     applySettingsToUi(data);
     return { unauthorized: false };
   }
 
   async function loadMedicines() {
+    const generation = sessionGeneration;
     setFeedback(medsError, "");
     try {
-      const resp = await fetch("/api/medicines");
+      const resp = await apiFetch("/api/medicines");
+      if (generation !== sessionGeneration) return;
       if (resp.status === 401) {
         handleUnauthorized();
         return;
@@ -354,19 +413,18 @@
         throw new Error(await readErrorDetail(resp));
       }
       const data = await resp.json();
+      if (generation !== sessionGeneration) return;
       renderMedicines(data.medicines);
     } catch (err) {
+      if (generation !== sessionGeneration) return;
       medsLoading.hidden = true;
-      setFeedback(
-        medsError,
-        err && err.message ? err.message : "Could not load medicines.",
-        "error"
-      );
+      setFeedback(medsError, errorMessage(err, "Could not load medicines."), "error");
     }
   }
 
   async function loadToday({ background = false } = {}) {
     if (todayRequestInFlight) return;
+    const generation = sessionGeneration;
     todayRequestInFlight = true;
     if (!background) {
       setFeedback(todayError, "");
@@ -377,7 +435,8 @@
     }
 
     try {
-      const resp = await fetch("/api/today");
+      const resp = await apiFetch("/api/today");
+      if (generation !== sessionGeneration) return;
       if (resp.status === 401) {
         handleUnauthorized();
         return;
@@ -386,14 +445,16 @@
         throw new Error(await readErrorDetail(resp));
       }
       const data = await resp.json();
+      if (generation !== sessionGeneration) return;
       setFeedback(todayError, "");
       renderDoses(data.doses);
       todayUpdated.textContent = `Last updated ${formatNowLabel()}`;
     } catch (err) {
+      if (generation !== sessionGeneration) return;
       todayLoading.hidden = true;
       setFeedback(
         todayError,
-        err && err.message ? err.message : "Could not load today's doses.",
+        errorMessage(err, "Could not load today's doses."),
         "error"
       );
     } finally {
@@ -402,6 +463,7 @@
   }
 
   async function handleRemindNow(med, btn) {
+    const generation = sessionGeneration;
     setFeedback(medsError, "");
     setFeedback(medFeedback, "");
     const originalText = btn.textContent;
@@ -409,9 +471,10 @@
     btn.textContent = "Queuing…";
 
     try {
-      const resp = await fetch(`/api/demo/${encodeURIComponent(med.id)}`, {
+      const resp = await apiFetch(`/api/demo/${encodeURIComponent(med.id)}`, {
         method: "POST",
       });
+      if (generation !== sessionGeneration) return;
       if (resp.status === 401) {
         handleUnauthorized();
         return;
@@ -422,9 +485,10 @@
       setFeedback(medFeedback, `Reminder queued for "${med.name}".`, "success");
       await loadToday();
     } catch (err) {
+      if (generation !== sessionGeneration) return;
       setFeedback(
         medsError,
-        err && err.message ? err.message : "Could not trigger reminder.",
+        errorMessage(err, "Could not trigger reminder."),
         "error"
       );
     } finally {
@@ -434,6 +498,7 @@
   }
 
   async function handleRemoveMedicine(med, btn) {
+    const generation = sessionGeneration;
     setFeedback(medsError, "");
     setFeedback(medFeedback, "");
     const originalText = btn.textContent;
@@ -441,9 +506,10 @@
     btn.textContent = "Removing…";
 
     try {
-      const resp = await fetch(`/api/medicines/${encodeURIComponent(med.id)}`, {
+      const resp = await apiFetch(`/api/medicines/${encodeURIComponent(med.id)}`, {
         method: "DELETE",
       });
+      if (generation !== sessionGeneration) return;
       if (resp.status === 401) {
         handleUnauthorized();
         return;
@@ -454,9 +520,10 @@
       setFeedback(medFeedback, `Removed "${med.name}".`, "success");
       await loadMedicines();
     } catch (err) {
+      if (generation !== sessionGeneration) return;
       setFeedback(
         medsError,
-        err && err.message ? err.message : "Could not remove medicine.",
+        errorMessage(err, "Could not remove medicine."),
         "error"
       );
       btn.disabled = false;
@@ -465,8 +532,10 @@
   }
 
   async function loadAccount() {
+    const generation = sessionGeneration;
     try {
-      const resp = await fetch("/api/me");
+      const resp = await apiFetch("/api/me");
+      if (generation !== sessionGeneration) return;
       if (resp.status === 401) {
         handleUnauthorized();
         return;
@@ -475,6 +544,7 @@
         throw new Error(await readErrorDetail(resp));
       }
       const data = await resp.json();
+      if (generation !== sessionGeneration) return;
       if (accountEmail && typeof data.email === "string") {
         accountEmail.textContent = data.email;
         accountEmail.hidden = false;
@@ -487,8 +557,12 @@
   if (logoutBtn) {
     logoutBtn.addEventListener("click", async () => {
       logoutBtn.disabled = true;
+      isLoggedIn = false;
+      stopAutoRefresh();
+      sessionGeneration += 1;
+      abortActiveRequests();
       try {
-        await fetch("/api/logout", { method: "POST" });
+        await apiFetch("/api/logout", { method: "POST" }, 5000);
       } catch (_) {
         // Redirect to the login page even if the network call fails.
       }
@@ -498,12 +572,13 @@
 
   settingsForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const generation = sessionGeneration;
     setFeedback(settingsFeedback, "");
     settingsSaveBtn.disabled = true;
     settingsSaveBtn.textContent = "Saving…";
 
     try {
-      const resp = await fetch("/api/settings", {
+      const resp = await apiFetch("/api/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -511,6 +586,7 @@
           elder_phone: settingsPhone.value.trim(),
         }),
       });
+      if (generation !== sessionGeneration) return;
       if (resp.status === 401) {
         handleUnauthorized();
         return;
@@ -519,12 +595,14 @@
         throw new Error(await readErrorDetail(resp));
       }
       const updated = await resp.json();
+      if (generation !== sessionGeneration) return;
       applySettingsToUi(updated);
       setFeedback(settingsFeedback, "Settings saved.", "success");
     } catch (err) {
+      if (generation !== sessionGeneration) return;
       setFeedback(
         settingsFeedback,
-        err && err.message ? err.message : "Could not save settings.",
+        errorMessage(err, "Could not save settings."),
         "error"
       );
     } finally {
@@ -535,6 +613,7 @@
 
   medForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const generation = sessionGeneration;
     setFeedback(medFeedback, "");
     const name = medName.value.trim();
     const timeHhmm = medTime.value.trim();
@@ -549,7 +628,7 @@
     medAddBtn.textContent = "Adding…";
 
     try {
-      const resp = await fetch("/api/medicines", {
+      const resp = await apiFetch("/api/medicines", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -558,6 +637,7 @@
           note,
         }),
       });
+      if (generation !== sessionGeneration) return;
       if (resp.status === 401) {
         handleUnauthorized();
         return;
@@ -569,9 +649,10 @@
       setFeedback(medFeedback, `Added "${name}".`, "success");
       await Promise.all([loadMedicines(), loadToday()]);
     } catch (err) {
+      if (generation !== sessionGeneration) return;
       setFeedback(
         medFeedback,
-        err && err.message ? err.message : "Could not add medicine.",
+        errorMessage(err, "Could not add medicine."),
         "error"
       );
     } finally {
@@ -580,6 +661,108 @@
     }
   });
 
+  if (passwordForm) {
+    passwordForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const generation = sessionGeneration;
+      setFeedback(passwordFeedback, "");
+
+      const current = currentPassword.value;
+      const next = newPassword.value;
+      const confirmation = confirmNewPassword.value;
+      if (next.length < 8) {
+        setFeedback(passwordFeedback, "New password must be at least 8 characters.", "error");
+        return;
+      }
+      if (next !== confirmation) {
+        setFeedback(passwordFeedback, "New passwords do not match.", "error");
+        return;
+      }
+
+      const originalText = passwordSaveBtn.textContent;
+      passwordSaveBtn.disabled = true;
+      passwordSaveBtn.textContent = "Changing…";
+      try {
+        const resp = await apiFetch("/api/account/password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            current_password: current,
+            new_password: next,
+          }),
+        });
+        if (generation !== sessionGeneration) return;
+        if (resp.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (!resp.ok) {
+          throw new Error(await readErrorDetail(resp));
+        }
+        passwordForm.reset();
+        setFeedback(
+          passwordFeedback,
+          "Password changed. Other devices were signed out.",
+          "success"
+        );
+      } catch (err) {
+        if (generation !== sessionGeneration) return;
+        setFeedback(passwordFeedback, errorMessage(err, "Could not change password."), "error");
+      } finally {
+        passwordSaveBtn.disabled = false;
+        passwordSaveBtn.textContent = originalText;
+      }
+    });
+  }
+
+  if (deleteAccountForm) {
+    deleteAccountForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const generation = sessionGeneration;
+      setFeedback(deleteFeedback, "");
+
+      if (!deleteConfirm.checked) {
+        setFeedback(deleteFeedback, "Please confirm that you want to delete your account.", "error");
+        return;
+      }
+      if (!deletePassword.value) {
+        setFeedback(deleteFeedback, "Please enter your password.", "error");
+        return;
+      }
+
+      const originalText = deleteAccountBtn.textContent;
+      deleteAccountBtn.disabled = true;
+      deleteAccountBtn.textContent = "Deleting…";
+      try {
+        const resp = await apiFetch("/api/account", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: deletePassword.value }),
+        });
+        if (generation !== sessionGeneration) return;
+        if (resp.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (!resp.ok) {
+          throw new Error(await readErrorDetail(resp));
+        }
+        isLoggedIn = false;
+        stopAutoRefresh();
+        sessionGeneration += 1;
+        abortActiveRequests();
+        window.location.replace("/login");
+        return;
+      } catch (err) {
+        if (generation !== sessionGeneration) return;
+        setFeedback(deleteFeedback, errorMessage(err, "Could not delete account."), "error");
+      } finally {
+        deleteAccountBtn.disabled = false;
+        deleteAccountBtn.textContent = originalText;
+      }
+    });
+  }
+
   refreshBtn.addEventListener("click", () => {
     if (isLoggedIn) {
       loadToday();
@@ -587,8 +770,10 @@
   });
 
   async function bootstrapDashboard() {
+    const generation = sessionGeneration;
     try {
       const result = await loadSettings();
+      if (generation !== sessionGeneration || result.stale) return;
       if (result.unauthorized) {
         redirectToLogin();
         return;
@@ -596,9 +781,10 @@
       showDashboard();
       await Promise.all([loadAccount(), loadMedicines(), loadToday()]);
     } catch (err) {
+      if (generation !== sessionGeneration) return;
       authLoading.hidden = false;
       authLoading.textContent = err && err.message
-        ? `Unable to reach the server: ${err.message}`
+        ? `Unable to reach the server: ${errorMessage(err, err.message)}`
         : "Unable to reach the server. Please try again.";
     }
   }

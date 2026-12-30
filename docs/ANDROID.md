@@ -2,7 +2,30 @@
 
 **Goal:** at medicine time the phone speaks the reminder, even with the app closed. The elder taps and answers by voice.
 
-**Status of the code below:** written for you but NOT compiled or tested. Expect a few errors on the first build.
+> **Current status (2026-12-30):** the authoritative, compiled source is in `android/`. The historical snippets in sections 6–10 are kept as reference and may differ from the current files. Current implementation adds: configurable HTTPS `SMRITI_BASE_URL` (build env/gradle property, default `https://smriti-luel.onrender.com`), release signing via `SMRITI_KEYSTORE*` env vars/gradle properties, same-origin WebView navigation and microphone permission checks, authenticated alarm-open intents (`alarm_token`), JobScheduler-based background sync (`SyncJobService`), session cleanup (cached alarms and audio removed) on 401/account change, WAV validation before saving/playing, atomic audio writes, alarm retry cancellation when answered, and unit tests for pure schedule/URL/WAV helpers (`ScheduleTest`, `WebSecurityTest`, `WavTest`). `AlarmReceiver` and services are not exported; `USE_FULL_SCREEN_INTENT` is intentionally not requested.
+
+## Current build and test commands
+
+From `android/` (needs JDK 21 and Android SDK; `android/local.properties` points to the SDK and is git-ignored):
+
+```powershell
+.\gradlew.bat testDebugUnitTest assembleDebug
+```
+
+Optional release build (set all four signing values; never commit keystores or passwords):
+
+```powershell
+$env:SMRITI_KEYSTORE = "C:\path\to\release.jks"
+$env:SMRITI_KEYSTORE_PASSWORD = "..."
+$env:SMRITI_KEY_ALIAS = "..."
+$env:SMRITI_KEY_PASSWORD = "..."
+$env:SMRITI_BASE_URL = "https://your-production-origin.example"
+.\gradlew.bat testReleaseUnitTest assembleRelease
+```
+
+The base URL must be `https://` (enforced at Gradle configuration time); cleartext traffic is disabled in the manifest. A debug build uses the default production HTTPS URL unless overridden.
+
+**Status of the old snippets below:** written before compilation and NOT kept in sync with `android/`; do not copy them over the current files.
 
 ## 1. Design
 The app is a thin shell. Server, dose rules, dashboard and Sarvam code stay as they are.
@@ -439,6 +462,11 @@ Silent playback on Android 17: confirm USE_EXACT_ALARM is in the manifest and th
 - [ ] Reply updates the dashboard; unclear never shows Taken
 
 ## 15. Release for the hackathon
-Android Studio: Build > Build APK(s). Test that file, then attach it to a GitHub Release. Say in the README: "Android app (debug build); allow install from unknown sources." Keep the web link too, since judges may not install an APK.
+Android Studio: Build > Build APK(s). For a production release, sign with a keystore kept outside the repo using the `SMRITI_KEYSTORE`, `SMRITI_KEYSTORE_PASSWORD`, `SMRITI_KEY_ALIAS`, and `SMRITI_KEY_PASSWORD` environment variables (or matching Gradle properties). Test that APK on a phone, then attach it to a GitHub Release. Say in the README: "Android app; allow install from unknown sources." Keep the web link too, since judges may not install an APK.
 
-Never commit `local.properties`, keystores, `build/` folders, or the PIN.
+Security notes:
+- Use only an `https://` `SMRITI_BASE_URL`; the WebView blocks off-origin navigation and only grants microphone permission to the configured origin.
+- Alarm launch intents carry a per-install random `alarm_token` that is verified before showing over the lock screen or stopping the alarm.
+- Signing out, a 401/403 from sync, or switching accounts clears cached alarms and audio.
+- Background sync uses JobScheduler (15-minute periodic minimum, persisted), and falls back gracefully if scheduling is unavailable.
+- Never commit `local.properties`, keystores, `build/` folders, secrets, or real health data.

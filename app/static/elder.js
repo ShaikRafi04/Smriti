@@ -7,6 +7,9 @@
   const POST_CONFIRM_DELAY_MS = 2500;
   const ANSWER_TIMEOUT_MS = 60000;
   const MAX_UNCLEAR_RETRIES = 2;
+  const REQUEST_TIMEOUT_MS = 15000;
+  const AUDIO_REQUEST_TIMEOUT_MS = 30000;
+  const REPLY_REQUEST_TIMEOUT_MS = 90000;
   const MIME_CANDIDATES = [
     "audio/webm;codecs=opus",
     "audio/webm",
@@ -48,8 +51,8 @@
   let answerTimer = null;
   let unclearRetries = 0;
   let wakeLock = null;
-  let pollInFlight = false;
   let loopBusy = false;
+  let redirecting = false;
 
   let activeDose = null;
   let lastReplyStatus = "";
@@ -60,14 +63,21 @@
   let currentAudio = null;
   let currentAudioUrl = null;
   let audioContext = null;
+  let activePlaybackCancel = null;
 
   let mediaRecorder = null;
   let mediaStream = null;
   let chunks = [];
   let isRecording = false;
+  let startingRecording = false;
   let autoStopTimer = null;
   let countdownInterval = null;
   let elapsedSeconds = 0;
+
+  // Every reset invalidates older async work (fetches, playback, recording).
+  let operationToken = 0;
+  let activePollToken = null;
+  const activeControllers = new Set();
 
   function label(key) {
     return uiLabels && typeof uiLabels[key] === "string" ? uiLabels[key] : "";
@@ -119,9 +129,67 @@
     doseCard.hidden = false;
   }
 
+  function invalidateOperations() {
+    operationToken += 1;
+    for (const controller of activeControllers) {
+      try {
+        controller.abort();
+      } catch (_) {
+        // Ignore abort errors.
+      }
+    }
+    activeControllers.clear();
+    if (activePlaybackCancel) {
+      const cancel = activePlaybackCancel;
+      activePlaybackCancel = null;
+      try {
+        cancel();
+      } catch (_) {
+        // Ignore cancellation errors.
+      }
+    }
+    return operationToken;
+  }
+
+  function isStale(token) {
+    return token !== operationToken;
+  }
+
+  function staleError() {
+    return new DOMException("Stale operation", "AbortError");
+  }
+
+  async function request(url, options = {}, token = operationToken, timeoutMs = REQUEST_TIMEOUT_MS) {
+    if (isStale(token)) throw staleError();
+    const controller = new AbortController();
+    activeControllers.add(controller);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      if (isStale(token)) throw staleError();
+      return response;
+    } finally {
+      clearTimeout(timeoutId);
+      activeControllers.delete(controller);
+    }
+  }
+
   function clearAudio() {
+    if (activePlaybackCancel) {
+      const cancel = activePlaybackCancel;
+      activePlaybackCancel = null;
+      try {
+        cancel();
+      } catch (_) {
+        // Ignore cancellation errors.
+      }
+    }
     if (currentAudio) {
-      currentAudio.pause();
+      try {
+        currentAudio.pause();
+      } catch (_) {
+        // Ignore pause errors.
+      }
       currentAudio = null;
     }
     if (currentAudioUrl) {
@@ -142,12 +210,39 @@
     timerEl.hidden = true;
   }
 
-  function releaseStream() {
-    if (mediaStream) {
-      for (const track of mediaStream.getTracks()) {
-        track.stop();
+  function releaseStream(stream = mediaStream) {
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch (_) {
+          // Ignore track errors.
+        }
       }
+    }
+    if (stream === mediaStream) {
       mediaStream = null;
+    }
+  }
+
+  function detachRecorder(recorder) {
+    if (!recorder) return;
+    recorder.ondataavailable = null;
+    recorder.onstop = null;
+    recorder.onerror = null;
+  }
+
+  function stopRecorderSafely() {
+    if (!mediaRecorder) return;
+    const recorder = mediaRecorder;
+    mediaRecorder = null;
+    detachRecorder(recorder);
+    try {
+      if (recorder.state !== "inactive") {
+        recorder.stop();
+      }
+    } catch (_) {
+      // Ignore stop errors.
     }
   }
 
@@ -192,13 +287,16 @@
   }
 
   function resetCycle() {
+    invalidateOperations();
     clearResumeTimer();
     clearAnswerTimer();
     unclearRetries = 0;
     clearAudio();
     clearRecordingTimers();
+    stopRecorderSafely();
     releaseStream();
     isRecording = false;
+    startingRecording = false;
     chunks = [];
     mediaRecorder = null;
     activeDose = null;
@@ -210,6 +308,8 @@
   }
 
   function redirectToLogin() {
+    if (redirecting) return;
+    redirecting = true;
     started = false;
     stopPolling();
     resetCycle();
@@ -241,12 +341,16 @@
   }
 
   function showErrorState(actionFn) {
+    invalidateOperations();
     stopPolling();
     clearResumeTimer();
+    clearAnswerTimer();
     clearRecordingTimers();
+    stopRecorderSafely();
     releaseStream();
     clearAudio();
     isRecording = false;
+    startingRecording = false;
     chunks = [];
     mediaRecorder = null;
     loopBusy = true;
@@ -316,30 +420,67 @@
     return "webm";
   }
 
-  function playBlob(blob) {
+  function playBlob(blob, token = operationToken) {
     clearAudio();
     return new Promise((resolve, reject) => {
-      currentAudioUrl = URL.createObjectURL(blob);
-      currentAudio = new Audio(currentAudioUrl);
+      if (isStale(token)) {
+        reject(staleError());
+        return;
+      }
 
-      const handleEnded = () => {
-        clearAudio();
-        resolve();
-      };
-      const handleError = () => {
-        clearAudio();
-        reject(new Error("Playback failed."));
-      };
+      let url = null;
+      let audio = null;
+      let settled = false;
 
-      currentAudio.addEventListener("ended", handleEnded, { once: true });
-      currentAudio.addEventListener("error", handleError, { once: true });
+      function cleanup() {
+        if (audio) {
+          try {
+            audio.pause();
+          } catch (_) {
+            // Ignore pause errors.
+          }
+          if (currentAudio === audio) currentAudio = null;
+        }
+        if (url) {
+          URL.revokeObjectURL(url);
+          if (currentAudioUrl === url) currentAudioUrl = null;
+        }
+        if (activePlaybackCancel === cancelPlayback) {
+          activePlaybackCancel = null;
+        }
+      }
 
-      const playResult = currentAudio.play();
-      if (playResult && typeof playResult.catch === "function") {
-        playResult.catch(() => {
-          clearAudio();
-          reject(new Error("Playback blocked or failed."));
+      function settle(error) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve();
+      }
+
+      function cancelPlayback() {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new DOMException("Playback cancelled", "AbortError"));
+      }
+
+      try {
+        url = URL.createObjectURL(blob);
+        audio = new Audio(url);
+        currentAudioUrl = url;
+        currentAudio = audio;
+        activePlaybackCancel = cancelPlayback;
+        audio.addEventListener("ended", () => settle(null), { once: true });
+        audio.addEventListener("error", () => settle(new Error("Playback failed.")), {
+          once: true,
         });
+        const playResult = audio.play();
+        if (playResult && typeof playResult.catch === "function") {
+          playResult.catch(() => settle(new Error("Playback blocked or failed.")));
+        }
+      } catch (err) {
+        settle(err);
       }
     });
   }
@@ -348,8 +489,8 @@
     redirectToLogin();
   }
 
-  async function fetchNext() {
-    const resp = await fetch("/api/next?include_labels=1");
+  async function fetchNext(token) {
+    const resp = await request("/api/next?include_labels=1", {}, token, REQUEST_TIMEOUT_MS);
     if (resp.status === 401) {
       return { unauthorized: true };
     }
@@ -357,11 +498,13 @@
       throw new Error(`HTTP ${resp.status}`);
     }
     const data = await resp.json();
+    if (isStale(token)) throw staleError();
     applyLabels(data);
     return { unauthorized: false, dose: data.dose || null };
   }
 
-  async function playReminderForDose(dose) {
+  async function playReminderForDose(dose, token = operationToken) {
+    if (!dose || isStale(token)) return;
     stopPolling();
     clearResumeTimer();
     loopBusy = true;
@@ -378,7 +521,13 @@
 
     try {
       if (!reminderBlob) {
-        const resp = await fetch(`/api/doses/${encodeURIComponent(dose.id)}/audio`);
+        const resp = await request(
+          `/api/doses/${encodeURIComponent(dose.id)}/audio`,
+          {},
+          token,
+          AUDIO_REQUEST_TIMEOUT_MS
+        );
+        if (isStale(token)) return;
         if (resp.status === 401) {
           handleUnauthorized();
           return;
@@ -391,13 +540,17 @@
           throw new Error(`HTTP ${resp.status}`);
         }
         reminderBlob = await resp.blob();
+        if (isStale(token)) return;
       }
 
-      await playBlob(reminderBlob);
+      await playBlob(reminderBlob, token);
+      if (isStale(token)) return;
       // Reminder finished playing; free blob and show giant Speak button.
       reminderBlob = null;
-      showSpeakPrompt();
+      showSpeakPrompt(token);
     } catch (_) {
+      if (isStale(token)) return;
+      reminderBlob = null;
       showErrorState(() => {
         if (activeDose) {
           playReminderForDose(activeDose);
@@ -409,7 +562,8 @@
     }
   }
 
-  function showSpeakPrompt() {
+  function showSpeakPrompt(token = operationToken) {
+    if (isStale(token)) return;
     retryAction = null;
     loopBusy = true;
     hideAllButtons();
@@ -419,20 +573,28 @@
     clearAnswerTimer();
     // No answer: go back to waiting so the server can remind again.
     answerTimer = setTimeout(() => {
+      if (isStale(token)) return;
       enterWaiting({ resumePoll: true });
     }, ANSWER_TIMEOUT_MS);
   }
 
   function stopRecording() {
     clearRecordingTimers();
-    if (mediaRecorder && mediaRecorder.state === "recording") {
-      mediaRecorder.stop();
+    const recorder = mediaRecorder;
+    if (recorder && recorder.state === "recording") {
+      try {
+        recorder.stop();
+      } catch (_) {
+        // The stop handler clears state if it fires.
+      }
     }
     isRecording = false;
   }
 
   async function startRecording() {
-    if (!activeDose || isRecording) return;
+    if (!activeDose || isRecording || startingRecording) return;
+    const token = operationToken;
+    const doseForUpload = activeDose;
     clearAnswerTimer();
     clearAudio();
     retryAction = null;
@@ -447,19 +609,32 @@
       return;
     }
 
+    startingRecording = true;
+    let stream;
     try {
-      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (_) {
+      if (isStale(token)) return;
+      startingRecording = false;
       showErrorState(() => startRecording());
       return;
     }
+
+    if (isStale(token) || !activeDose || activeDose !== doseForUpload) {
+      releaseStream(stream);
+      return;
+    }
+
+    mediaStream = stream;
+    startingRecording = false;
 
     const chosenMime = pickSupportedMimeType();
     const options = chosenMime ? { mimeType: chosenMime } : undefined;
     chunks = [];
 
+    let recorder;
     try {
-      mediaRecorder = options
+      recorder = options
         ? new MediaRecorder(mediaStream, options)
         : new MediaRecorder(mediaStream);
     } catch (_) {
@@ -468,22 +643,26 @@
       return;
     }
 
-    const activeMime = mediaRecorder.mimeType || chosenMime || "audio/webm";
-    const doseForUpload = activeDose;
+    mediaRecorder = recorder;
+    const activeMime = recorder.mimeType || chosenMime || "audio/webm";
+    const recorderToken = token;
 
-    mediaRecorder.addEventListener("dataavailable", (event) => {
+    recorder.ondataavailable = (event) => {
+      if (recorder !== mediaRecorder || isStale(recorderToken)) return;
       if (event.data && event.data.size > 0) {
         chunks.push(event.data);
       }
-    });
+    };
 
-    mediaRecorder.addEventListener("stop", () => {
+    recorder.onstop = () => {
+      if (recorder !== mediaRecorder || isStale(recorderToken)) return;
       clearRecordingTimers();
       releaseStream();
       isRecording = false;
 
       const recordedChunks = chunks;
       chunks = [];
+      detachRecorder(recorder);
       mediaRecorder = null;
 
       if (!recordedChunks.length) {
@@ -492,17 +671,19 @@
       }
 
       const blob = new Blob(recordedChunks, { type: baseMimeType(activeMime) });
-      uploadReply(doseForUpload, blob, activeMime);
-    });
+      uploadReply(doseForUpload, blob, activeMime, recorderToken);
+    };
 
-    mediaRecorder.addEventListener("error", () => {
+    recorder.onerror = () => {
+      if (recorder !== mediaRecorder || isStale(recorderToken)) return;
       clearRecordingTimers();
       releaseStream();
       isRecording = false;
       chunks = [];
+      detachRecorder(recorder);
       mediaRecorder = null;
       showErrorState(() => startRecording());
-    });
+    };
 
     isRecording = true;
     setState("listening");
@@ -513,9 +694,10 @@
     timerEl.textContent = `0 / ${MAX_RECORD_SECONDS} s`;
     timerEl.hidden = false;
 
-    mediaRecorder.start();
+    recorder.start();
 
     countdownInterval = setInterval(() => {
+      if (isStale(recorderToken)) return;
       elapsedSeconds += 1;
       if (elapsedSeconds <= MAX_RECORD_SECONDS) {
         timerEl.textContent = `${elapsedSeconds} / ${MAX_RECORD_SECONDS} s`;
@@ -523,13 +705,15 @@
     }, 1000);
 
     autoStopTimer = setTimeout(() => {
+      if (isStale(recorderToken)) return;
       if (isRecording) {
         stopRecording();
       }
     }, MAX_RECORD_SECONDS * 1000);
   }
 
-  async function uploadReply(dose, blob, mimeType) {
+  async function uploadReply(dose, blob, mimeType, token = operationToken) {
+    if (isStale(token)) return;
     hideAllButtons();
     setState("thinking");
 
@@ -538,11 +722,17 @@
     formData.append("file", blob, `reply.${ext}`);
 
     try {
-      const resp = await fetch(`/api/doses/${encodeURIComponent(dose.id)}/reply`, {
-        method: "POST",
-        body: formData,
-      });
+      const resp = await request(
+        `/api/doses/${encodeURIComponent(dose.id)}/reply`,
+        {
+          method: "POST",
+          body: formData,
+        },
+        token,
+        REPLY_REQUEST_TIMEOUT_MS
+      );
 
+      if (isStale(token)) return;
       if (resp.status === 401) {
         handleUnauthorized();
         return;
@@ -556,42 +746,55 @@
       }
 
       const data = await resp.json();
+      if (isStale(token)) return;
       const status =
         data && VALID_REPLY_STATUSES.has(data.status) ? data.status : "unclear";
       lastReplyStatus = status;
       confirmationBlob = null;
-      await playConfirmation(dose, status);
+      await playConfirmation(dose, status, token);
     } catch (_) {
+      if (isStale(token)) return;
       // Do not keep recordings around on failure; ask to record again on retry.
       showErrorState(() => startRecording());
     }
   }
 
-  async function playConfirmation(dose, status) {
+  async function playConfirmation(dose, status, token = operationToken) {
+    if (isStale(token)) return;
     hideAllButtons();
     setState("speaking");
 
     try {
       if (!confirmationBlob) {
-        const resp = await fetch(
-          `/api/doses/${encodeURIComponent(dose.id)}/confirmation-audio?status=${encodeURIComponent(status)}`
+        const resp = await request(
+          `/api/doses/${encodeURIComponent(dose.id)}/confirmation-audio?status=${encodeURIComponent(status)}`,
+          {},
+          token,
+          AUDIO_REQUEST_TIMEOUT_MS
         );
+        if (isStale(token)) return;
         if (resp.status === 401) {
           handleUnauthorized();
+          return;
+        }
+        if (resp.status === 409) {
+          enterWaiting({ resumePoll: true });
           return;
         }
         if (!resp.ok) {
           throw new Error(`HTTP ${resp.status}`);
         }
         confirmationBlob = await resp.blob();
+        if (isStale(token)) return;
       }
 
-      await playBlob(confirmationBlob);
+      await playBlob(confirmationBlob, token);
+      if (isStale(token)) return;
       confirmationBlob = null;
 
       if (status === "unclear" && unclearRetries < MAX_UNCLEAR_RETRIES) {
         unclearRetries += 1;
-        showSpeakPrompt();
+        showSpeakPrompt(token);
         return;
       }
 
@@ -599,9 +802,12 @@
       setState(status === "unclear" ? "retry" : "done");
       clearResumeTimer();
       resumeTimer = setTimeout(() => {
+        if (isStale(token)) return;
         enterWaiting({ resumePoll: true });
       }, POST_CONFIRM_DELAY_MS);
     } catch (_) {
+      if (isStale(token)) return;
+      confirmationBlob = null;
       showErrorState(() => {
         if (activeDose && lastReplyStatus) {
           playConfirmation(activeDose, lastReplyStatus);
@@ -614,33 +820,39 @@
   }
 
   async function pollNext() {
-    if (!started || loopBusy || pollInFlight) return;
-    pollInFlight = true;
+    if (!started || loopBusy) return;
+    const token = operationToken;
+    if (activePollToken === token) return;
+    activePollToken = token;
     try {
-      const result = await fetchNext();
+      const result = await fetchNext(token);
+      if (isStale(token)) return;
       if (result.unauthorized) {
         handleUnauthorized();
         return;
       }
       if (result.dose) {
         reminderBlob = null;
-        await playReminderForDose(result.dose);
+        await playReminderForDose(result.dose, token);
       } else {
         setState("waiting");
       }
     } catch (_) {
+      if (isStale(token)) return;
       showErrorState(() => {
         enterWaiting({ resumePoll: true });
         pollNext();
       });
     } finally {
-      pollInFlight = false;
+      if (activePollToken === token) activePollToken = null;
     }
   }
 
   async function bootstrap() {
+    const token = operationToken;
     try {
-      const result = await fetchNext();
+      const result = await fetchNext(token);
+      if (isStale(token)) return;
       if (result.unauthorized) {
         redirectToLogin();
         return;
@@ -650,6 +862,7 @@
         startListening();
       }
     } catch (_) {
+      if (isStale(token)) return;
       showErrorState(() => bootstrap());
     }
   }

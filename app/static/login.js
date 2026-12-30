@@ -26,14 +26,38 @@
 
   function getSafeNextUrl() {
     const raw = new URLSearchParams(window.location.search).get("next");
-    if (!raw) return "/family";
-    if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) {
+    if (!raw || typeof raw !== "string") return "/family";
+    // Reject control characters and backslashes: browsers can normalize these
+    // into protocol-relative or cross-origin redirects.
+    if (/[\u0000-\u001f\u007f\\]/.test(raw)) {
       return "/family";
     }
-    if (raw === "/login" || raw.startsWith("/login?")) {
+    if (!raw.startsWith("/") || raw.startsWith("//")) {
       return "/family";
     }
-    return raw;
+    let parsed;
+    try {
+      parsed = new URL(raw, window.location.origin);
+    } catch (_) {
+      return "/family";
+    }
+    if (parsed.origin !== window.location.origin) {
+      return "/family";
+    }
+    if (parsed.pathname === "/login" || parsed.pathname.startsWith("/login/")) {
+      return "/family";
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  }
+
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   function setFeedback(message) {
@@ -125,7 +149,7 @@
 
     try {
       const endpoint = mode === "signup" ? "/api/signup" : "/api/login";
-      const resp = await fetch(endpoint, {
+      const resp = await fetchWithTimeout(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),

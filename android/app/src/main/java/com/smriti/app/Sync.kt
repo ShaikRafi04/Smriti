@@ -1,16 +1,22 @@
 package com.smriti.app
 
+import android.app.NotificationManager
 import android.content.Context
 import android.util.Log
 import android.webkit.CookieManager
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.OffsetDateTime
 
 object Sync {
     private const val TAG = "smriti"
+    private const val PREFS = "smriti"
+    private const val KEY_ACCOUNT = "account_key"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 45_000
     // The free server may wake up and Sarvam TTS may need a retry, so audio gets longer.
@@ -22,7 +28,7 @@ object Sync {
     private const val ANSWER_READ_TIMEOUT_MS = 20_000
     private const val HTTP_ATTEMPTS = 2
     private const val RETRY_DELAY_MS = 1_500L
-    private const val MIN_WAV_BYTES = 44
+    private const val MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
     private data class FetchResult(
         val code: Int,
@@ -30,6 +36,22 @@ object Sync {
         val body: ByteArray?,
         val error: String? = null,
     )
+
+    private fun readLimited(input: InputStream, maxBytes: Int): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) throw IOException("response too large")
+                output.write(buffer, 0, read)
+            }
+        }
+        return output.toByteArray()
+    }
 
     private fun fetchOnce(
         path: String,
@@ -45,10 +67,16 @@ object Sync {
             con = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "SmritiAndroid/1.0")
                 if (cookiePresent) setRequestProperty("Cookie", cookie)
             }
             val code = con.responseCode
-            val body = if (code == 200) con.inputStream.use { it.readBytes() } else null
+            val body = if (code == 200) {
+                readLimited(con.inputStream, MAX_RESPONSE_BYTES)
+            } else {
+                null
+            }
             FetchResult(code = code, cookiePresent = cookiePresent, body = body)
         } catch (e: Exception) {
             FetchResult(
@@ -88,40 +116,13 @@ object Sync {
         return last
     }
 
-    private fun hasWavHeader(bytes: ByteArray): Boolean {
-        if (bytes.size < 12) return false
-        return bytes[0] == 0x52.toByte() && // R
-            bytes[1] == 0x49.toByte() && // I
-            bytes[2] == 0x46.toByte() && // F
-            bytes[3] == 0x46.toByte() && // F
-            bytes[8] == 0x57.toByte() && // W
-            bytes[9] == 0x41.toByte() && // A
-            bytes[10] == 0x56.toByte() && // V
-            bytes[11] == 0x45.toByte() // E
-    }
-
-    private fun readUInt32LE(bytes: ByteArray, offset: Int): Long =
-        (bytes[offset].toLong() and 0xFF) or
-            ((bytes[offset + 1].toLong() and 0xFF) shl 8) or
-            ((bytes[offset + 2].toLong() and 0xFF) shl 16) or
-            ((bytes[offset + 3].toLong() and 0xFF) shl 24)
-
-    private fun hasValidWavShape(head: ByteArray, totalLength: Long): Boolean {
-        if (!hasWavHeader(head)) return false
-        val declaredLength = readUInt32LE(head, 4) + 8L
-        return declaredLength >= MIN_WAV_BYTES && declaredLength <= totalLength
-    }
-
-    private fun isValidWav(bytes: ByteArray): Boolean =
-        bytes.size >= MIN_WAV_BYTES && hasValidWavShape(bytes, bytes.size.toLong())
-
     fun get(path: String): ByteArray? = fetch(path).body
 
     fun audioFile(c: Context, id: Int) = File(c.filesDir, "med_$id.wav")
 
     fun isVoiceReady(c: Context, id: Int): Boolean {
         val file = audioFile(c, id)
-        if (!file.isFile || file.length() < MIN_WAV_BYTES) return false
+        if (!file.isFile || file.length() < Wav.MIN_BYTES) return false
         return try {
             val head = ByteArray(12)
             file.inputStream().use { input ->
@@ -132,7 +133,7 @@ object Sync {
                     read += n
                 }
             }
-            hasValidWavShape(head, file.length())
+            Wav.hasValidShape(head, file.length())
         } catch (_: Exception) {
             false
         }
@@ -170,7 +171,7 @@ object Sync {
             attempts = attempts,
         )
         val bytes = res.body
-        if (bytes == null || !isValidWav(bytes)) {
+        if (bytes == null || !Wav.isValid(bytes)) {
             Log.d(
                 TAG,
                 "audio id=$id failed http=${res.code} cookie=${res.cookiePresent} " +
@@ -196,7 +197,33 @@ object Sync {
         )
     }
 
-    /** Offline or logged out: keeps the old alarms and audio. */
+    private fun deleteAudioFiles(c: Context) {
+        c.filesDir.listFiles()?.forEach { file ->
+            val name = file.name
+            if (name.startsWith("med_") && (name.endsWith(".wav") || name.endsWith(".tmp"))) {
+                file.delete()
+            }
+        }
+    }
+
+    private fun clearCachedData(c: Context) {
+        Alarms.clearAll(c)
+        deleteAudioFiles(c)
+    }
+
+    /** Remove alarms, cached audio and account identity after logout/401. */
+    @Synchronized
+    fun clearSession(c: Context) {
+        clearCachedData(c)
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_ACCOUNT)
+            .apply()
+        c.getSystemService(NotificationManager::class.java)?.cancel(AlarmService.NOTIFICATION_ID)
+        Log.d(TAG, "session cleared; alarms and audio removed")
+    }
+
+    /** Offline keeps cached alarms/audio; 401/403 clears them. */
     @Synchronized
     fun run(c: Context) {
         // A bad reply or full storage must not crash the app.
@@ -207,17 +234,55 @@ object Sync {
         }
     }
 
+    private fun parseAccountKey(body: ByteArray): String? = try {
+        val obj = JSONObject(String(body, Charsets.UTF_8))
+        val id = obj.optInt("id", 0)
+        val email = obj.optString("email", "")
+        if (id > 0 && email.isNotBlank()) "$id:${email.lowercase()}" else null
+    } catch (_: Exception) {
+        null
+    }
+
     private fun update(c: Context) {
+        val me = fetch("/api/me")
+        if (me.code == 401 || me.code == 403) {
+            clearSession(c)
+            return
+        }
+        val accountKey = me.body?.let { parseAccountKey(it) }
+        if (me.body == null) {
+            Log.d(
+                TAG,
+                "me failed http=${me.code} cookie=${me.cookiePresent} " +
+                    "err=${me.error ?: "none"}",
+            )
+        }
+
         val res = fetch("/api/schedule")
+        if (res.code == 401 || res.code == 403) {
+            clearSession(c)
+            return
+        }
         val body = res.body
         if (body == null) {
             Log.d(
                 TAG,
                 "schedule failed http=${res.code} cookie=${res.cookiePresent} " +
-                    "err=${res.error ?: "none"}",
+                    "err=${res.error ?: "none"}; keeping cached alarms",
             )
             return
         }
+
+        val prefs = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (accountKey != null) {
+            val previous = prefs.getString(KEY_ACCOUNT, null)
+            if (previous != null && previous != accountKey) {
+                Log.d(TAG, "account changed; clearing old alarms and audio")
+                clearCachedData(c)
+            }
+            prefs.edit().putString(KEY_ACCOUNT, accountKey).apply()
+        }
+
         val meds = JSONObject(String(body, Charsets.UTF_8)).getJSONArray("medicines")
         val activeIds = mutableSetOf<Int>()
         var readyCount = 0
@@ -234,6 +299,8 @@ object Sync {
             if (name.startsWith("med_") && name.endsWith(".wav")) {
                 val id = name.removePrefix("med_").removeSuffix(".wav").toIntOrNull()
                 if (id != null && id !in activeIds) file.delete()
+            } else if (name.startsWith("med_") && name.endsWith(".tmp")) {
+                file.delete()
             }
         }
         Alarms.apply(c, meds)
@@ -244,7 +311,11 @@ object Sync {
     }
 
     private fun parseDue(raw: String): OffsetDateTime? =
-        if (raw.isBlank()) null else try { OffsetDateTime.parse(raw) } catch (_: Exception) { null }
+        if (raw.isBlank()) null else try {
+            OffsetDateTime.parse(raw)
+        } catch (_: Exception) {
+            null
+        }
 
     /** True only if the server clearly says today's latest dose is final (taken/not_taken/missed). */
     fun answered(id: Int, attempt: Int = -1): Boolean {
